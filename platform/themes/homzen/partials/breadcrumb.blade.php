@@ -19,6 +19,7 @@
     $pageH1 = \App\Support\PageH1::resolve();
     $isAboutUs = request()->is('about-us');
     $isContactUs = request()->is('contact-us');
+    $isAppointmentScheduler = request()->is('appointment-scheduler');
     $useHeroStyle = $isAboutUs || $backgroundImage;
     $contactCarouselSlides = $isContactUs
         ? collect([1, 2, 3, 4, 5, 6, 7])
@@ -273,7 +274,47 @@ body#page-faqs #sectionhead {
         line-height: 1.2;
         font-weight: 600;
     }
-
+    #sectionhead.serik-page-banner .serik-page-banner__copy{
+        padding: 8px 12px !important;
+    }
+    #sectionhead.serik-page-banner .page-title{
+        margin: 0 !important;
+        padding: 0 8px;
+        font-size: clamp(0.95rem, 3.8vw, 1.2rem) !important;
+        line-height: 1.2 !important;
+        font-weight: 700;
+    }
+    #sectionhead.serik-page-banner .breadcrumb{
+        margin-top: 0.2rem !important;
+        margin-bottom: 0 !important;
+        font-size: 11px !important;
+        line-height: 1.3;
+    }
+    #sectionhead.serik-page-banner .serik-page-intro{
+        margin: 0.2rem 8px 0;
+        font-size: 12px !important;
+        line-height: 1.3;
+    }
+    /* Artwork sits on the right; keep the long heading in the open left area. */
+    #sectionhead.serik-page-banner--appointment .serik-page-banner__copy{
+        right: auto !important;
+        width: 50%;
+        align-items: flex-start;
+        text-align: left;
+        padding: 8px 6px 8px 12px !important;
+    }
+    #sectionhead.serik-page-banner--appointment .page-title{
+        width: 100%;
+        padding: 0 !important;
+        text-align: left !important;
+        font-size: clamp(0.78rem, 3.15vw, 0.95rem) !important;
+        line-height: 1.25 !important;
+    }
+    #sectionhead.serik-page-banner--appointment .breadcrumb{
+        justify-content: flex-start !important;
+        text-align: left;
+        font-size: 10px !important;
+    }
 }
 </style>
 
@@ -283,6 +324,7 @@ body#page-faqs #sectionhead {
         'flat-title-page style-2',
         'hero-overlay' => $useHeroStyle && ! $backgroundImage,
         'serik-page-banner' => (bool) $backgroundImage,
+        'serik-page-banner--appointment' => $isAppointmentScheduler && (bool) $backgroundImage,
         'about-mobile-style' => $isAboutUs && ! $backgroundImage,
         'serik-contact-hero-short' => $isContactUs && ! $backgroundImage,
     ])
