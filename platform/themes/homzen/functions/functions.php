@@ -207,6 +207,14 @@ app()->booted(function (): void {
         ];
     }, 128);
 
+    add_filter('shortcode_should_skip_lazy_loading', function (bool $skip, string $name, $shortcode): bool {
+        if ($name === 'testimonials' && (string) $shortcode->style === '4') {
+            return true;
+        }
+
+        return $skip;
+    }, 20, 3);
+
     Theme::addBodyAttributes(['class' => 'body counter-scroll']);
 
     RvMedia::addSize('medium-square', 400, 400)

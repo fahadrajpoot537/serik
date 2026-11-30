@@ -1,5 +1,7 @@
 @php
-    $isTipsSellingPage = request()->is('tips-for-home-selling');
+    $tipsReferer = (string) request()->headers->get('referer', '');
+    $isTipsSellingPage = request()->is('tips-for-home-selling')
+        || str_contains($tipsReferer, '/tips-for-home-selling');
     // Unsplash full originals are ~1MB each; request a compressed crop for guide art.
     $guideImg = static function (string $photoId): string {
         return 'https://images.unsplash.com/' . $photoId . '?auto=format&fit=crop&w=900&q=70';
