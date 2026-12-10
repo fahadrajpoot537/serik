@@ -5830,15 +5830,44 @@ function ensureVisitorLocationReady(maxWaitMs = 2500) {
 }
 
 function fetchServerVisitorLocation() {
-    return fetch('/api/v1/visitor-location', {
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, 8000) : null;
+
+    return fetch('/api/v1/visitor-location?ip=1', {
         credentials: 'same-origin',
         headers: {
             'Accept': 'application/json',
             'X-Requested-With': 'XMLHttpRequest',
         },
+        signal: ctrl ? ctrl.signal : undefined,
     })
         .then((res) => (res.ok ? res.json() : null))
-        .catch(() => null);
+        .catch(() => null)
+        .finally(() => { if (timer) clearTimeout(timer); });
+}
+
+function ontarioLocationFromServer(data) {
+    if (!data || data.available === false || data.source === 'default' || data.source === 'unavailable' || data.source === 'fallback') {
+        return null;
+    }
+
+    const lat = Number(data.lat);
+    const lng = Number(data.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+        return null;
+    }
+    if (lat < 41.6 || lat > 56.9 || lng < -95.2 || lng > -74.0) {
+        return null;
+    }
+
+    return {
+        lat,
+        lng,
+        city: data.city || null,
+        country: data.country || null,
+        source: data.source || 'ip',
+        accuracy: data.accuracy || 'ip',
+    };
 }
 
 // URL helpers must live at script scope — shouldUseIpMapCenter / resolveInitialMapView
@@ -8870,62 +8899,58 @@ async function centerOnVisitorAreaNoLock() {
 
     await ensureVisitorLocationReady();
 
-    let location = null;
     const detector = window.SerikVisitorLocation;
-
-    if (detector) {
-        try {
-            // Prefer browser GPS after map is ready (permission prompt if needed).
-            location = await detector.detectLocation({ preferCached: false, preferBrowser: true });
-        } catch (e) {
-            // silent — keep default map behavior
+    const flyToLocation = (loc) => {
+        if (!loc || !Number.isFinite(loc.lat) || !Number.isFinite(loc.lng) || loc.source === 'default' || loc.source === 'unavailable') {
+            return false;
         }
-    }
+        if (loc.city) {
+            seoCitySlug = slugify(loc.city);
+        }
+        flyMapToDetectedLocation({
+            lat: loc.lat,
+            lng: loc.lng,
+            city: loc.city || null,
+            source: loc.source || 'ip',
+            zoom: loc.source === 'browser' ? HS_MAP_DEFAULT_ZOOM : HS_MAP_CITY_ZOOM,
+        });
+        return true;
+    };
 
-    if (
-        location
-        && (location.source === 'default' || location.source === 'unavailable')
-    ) {
+    let location = null;
+    // IP first. A GPS permission prompt can sit for 10s and was leaving the map on Toronto.
+    try {
+        location = ontarioLocationFromServer(await fetchServerVisitorLocation());
+        if (location) {
+            detector?.saveSessionLocation?.(location);
+        }
+    } catch (e) {
         location = null;
     }
 
-    if (!location) {
+    const flewFromIp = flyToLocation(location);
+
+    if (detector) {
         try {
-            const serverLocation = await fetchServerVisitorLocation();
+            const gps = await detector.detectLocation({ preferCached: false, preferBrowser: true });
             if (
-                serverLocation
-                && serverLocation.source !== 'default'
-                && serverLocation.source !== 'unavailable'
-                && serverLocation.available !== false
-                && Number.isFinite(Number(serverLocation.lat))
-                && Number.isFinite(Number(serverLocation.lng))
+                !userHasMovedMap
+                && gps
+                && gps.source === 'browser'
+                && Number.isFinite(gps.lat)
+                && Number.isFinite(gps.lng)
+                && gps.lat >= 41.6 && gps.lat <= 56.9
+                && gps.lng >= -95.2 && gps.lng <= -74.0
             ) {
-                location = {
-                    lat: Number(serverLocation.lat),
-                    lng: Number(serverLocation.lng),
-                    city: serverLocation.city || null,
-                    country: serverLocation.country || null,
-                    source: serverLocation.source || 'ip',
-                    accuracy: serverLocation.accuracy || 'ip',
-                };
-                detector?.saveSessionLocation?.(location);
+                flyToLocation(gps);
+                return;
             }
         } catch (e) {
-            // silent — keep default map behavior
+            // silent — keep the IP fix when GPS is denied
         }
     }
 
-    if (location && Number.isFinite(location.lat) && Number.isFinite(location.lng) && location.source !== 'default') {
-        if (location.city) {
-            seoCitySlug = slugify(location.city);
-        }
-        flyMapToDetectedLocation({
-            lat: location.lat,
-            lng: location.lng,
-            city: location.city || null,
-            source: location.source || 'ip',
-            zoom: location.source === 'browser' ? HS_MAP_DEFAULT_ZOOM : HS_MAP_CITY_ZOOM,
-        });
+    if (flewFromIp) {
         return;
     }
 
@@ -8973,30 +8998,23 @@ async function setMapToUserLocation() {
     let location = null;
     const detector = window.SerikVisitorLocation;
 
-    if (detector) {
+    try {
+        location = ontarioLocationFromServer(await fetchServerVisitorLocation());
+        if (location) {
+            detector?.saveSessionLocation?.(location);
+        }
+    } catch (e) {
+        location = null;
+    }
+
+    if (detector && !location) {
         try {
-            location = await detector.detectLocation({
+            const detected = await detector.detectLocation({
                 preferCached: true,
                 preferBrowser: true,
             });
-        } catch (e) {
-            // silent — keep default map behavior
-        }
-    }
-
-    if (!location) {
-        try {
-            const serverLocation = await fetchServerVisitorLocation();
-            if (serverLocation && Number.isFinite(Number(serverLocation.lat)) && Number.isFinite(Number(serverLocation.lng))) {
-                location = {
-                    lat: Number(serverLocation.lat),
-                    lng: Number(serverLocation.lng),
-                    city: serverLocation.city || null,
-                    country: serverLocation.country || null,
-                    source: serverLocation.source || 'ip',
-                    accuracy: serverLocation.accuracy || 'ip',
-                };
-                detector?.saveSessionLocation?.(location);
+            if (detected && detected.source !== 'default' && detected.source !== 'unavailable') {
+                location = detected;
             }
         } catch (e) {
             // silent — keep default map behavior

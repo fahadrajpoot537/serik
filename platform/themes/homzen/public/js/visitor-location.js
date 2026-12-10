@@ -374,7 +374,7 @@
 
     function detectFromServer() {
         var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-        var timer = ctrl ? setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, 3000) : null;
+        var timer = ctrl ? setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, 8000) : null;
 
         return fetch('/api/v1/visitor-location', {
             credentials: 'same-origin',

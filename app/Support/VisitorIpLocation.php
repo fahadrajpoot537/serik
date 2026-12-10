@@ -19,70 +19,79 @@ final class VisitorIpLocation
         }
 
         return Cache::remember(self::cacheKey($ip), 1800, function () use ($ip) {
-            $inOntario = static function (float $lat, float $lng, ?string $region, string $country): bool {
-                if (strtoupper($country) !== 'CA') {
-                    return false;
-                }
-
-                if ($region !== null && stripos($region, 'ontario') !== false) {
-                    return true;
-                }
-
-                return $lat >= 41.6 && $lat <= 56.9 && $lng >= -95.2 && $lng <= -74.0;
-            };
-
-            try {
-                $response = Http::timeout(2)->get('http://ip-api.com/json/' . $ip, [
-                    'fields' => 'status,lat,lon,city,regionName,countryCode',
-                ]);
-
-                if ($response->successful() && $response->json('status') === 'success') {
-                    $lat = (float) $response->json('lat');
-                    $lng = (float) $response->json('lon');
-                    $region = (string) $response->json('regionName');
-                    $country = (string) $response->json('countryCode');
-
-                    if ($inOntario($lat, $lng, $region, $country)) {
-                        return [
-                            'lat' => round($lat, 6),
-                            'lng' => round($lng, 6),
-                            'city' => trim((string) $response->json('city')),
-                            'country' => strtoupper($country ?: 'CA'),
-                            'source' => 'ip',
-                            'accuracy' => 'ip',
-                        ];
-                    }
-                }
-            } catch (\Throwable) {
-                // try next provider
-            }
-
-            try {
-                $response = Http::timeout(2)->get('https://ipapi.co/' . $ip . '/json/');
-
-                if ($response->successful()) {
-                    $lat = (float) $response->json('latitude');
-                    $lng = (float) $response->json('longitude');
-                    $region = (string) $response->json('region');
-                    $country = (string) $response->json('country_code');
-
-                    if ($inOntario($lat, $lng, $region, $country)) {
-                        return [
-                            'lat' => round($lat, 6),
-                            'lng' => round($lng, 6),
-                            'city' => trim((string) $response->json('city')),
-                            'country' => strtoupper($country ?: 'CA'),
-                            'source' => 'ip',
-                            'accuracy' => 'ip',
-                        ];
-                    }
-                }
-            } catch (\Throwable) {
-                // fall through
-            }
-
-            return null;
+            return self::lookup($ip);
         });
+    }
+
+    /**
+     * @return array{lat: float, lng: float, city: string, country: string, source: string, accuracy: string, in_ontario: bool}|null
+     */
+    private static function lookup(string $ip): ?array
+    {
+        try {
+            $response = Http::timeout(2)->get('http://ip-api.com/json/' . $ip, [
+                'fields' => 'status,lat,lon,city,regionName,countryCode',
+            ]);
+
+            if ($response->successful() && $response->json('status') === 'success') {
+                $payload = self::payload(
+                    (float) $response->json('lat'),
+                    (float) $response->json('lon'),
+                    (string) $response->json('city'),
+                    (string) $response->json('regionName'),
+                    (string) $response->json('countryCode')
+                );
+                if ($payload !== null) {
+                    return $payload;
+                }
+            }
+        } catch (\Throwable) {
+            // try next provider
+        }
+
+        try {
+            $response = Http::timeout(2)->get('https://ipapi.co/' . $ip . '/json/');
+
+            if ($response->successful()) {
+                return self::payload(
+                    (float) $response->json('latitude'),
+                    (float) $response->json('longitude'),
+                    (string) $response->json('city'),
+                    (string) $response->json('region'),
+                    (string) $response->json('country_code')
+                );
+            }
+        } catch (\Throwable) {
+            // fall through
+        }
+
+        return null;
+    }
+
+    /**
+     * @return array{lat: float, lng: float, city: string, country: string, source: string, accuracy: string, in_ontario: bool}|null
+     */
+    private static function payload(float $lat, float $lng, string $city, string $region, string $country): ?array
+    {
+        if ($lat === 0.0 && $lng === 0.0) {
+            return null;
+        }
+
+        $country = strtoupper($country);
+        $inOntario = $country === 'CA' && (
+            stripos($region, 'ontario') !== false
+            || ($lat >= 41.6 && $lat <= 56.9 && $lng >= -95.2 && $lng <= -74.0)
+        );
+
+        return [
+            'lat' => round($lat, 6),
+            'lng' => round($lng, 6),
+            'city' => trim($city),
+            'country' => $country !== '' ? $country : 'CA',
+            'source' => 'ip',
+            'accuracy' => 'ip',
+            'in_ontario' => $inOntario,
+        ];
     }
 
     private static function cacheKey(string $ip): string
@@ -91,10 +100,10 @@ final class VisitorIpLocation
             $parts = explode('.', $ip);
             $network = ($parts[0] ?? '0') . '.' . ($parts[1] ?? '0') . '.' . ($parts[2] ?? '0') . '.0';
 
-            return 'serik_visitor_ip_loc_v2_' . md5($network);
+            return 'serik_visitor_ip_loc_v3_' . md5($network);
         }
 
-        return 'serik_visitor_ip_loc_v2_' . md5(substr($ip, 0, 19));
+        return 'serik_visitor_ip_loc_v3_' . md5(substr($ip, 0, 19));
     }
 
     public static function defaultPayload(): array

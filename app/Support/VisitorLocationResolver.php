@@ -54,18 +54,18 @@ final class VisitorLocationResolver
             return $url;
         }
 
-        if ($saved = self::fromSavedPreference($request)) {
+        if (! $request->boolean('ip') && ($saved = self::fromSavedPreference($request))) {
             return $saved;
         }
 
         if ($allowIp) {
-            if ($mock = self::fromMock()) {
-                return $mock;
-            }
-
             $ipLocation = self::fromIp($request);
             if ($ipLocation) {
                 return $ipLocation;
+            }
+
+            if ($mock = self::fromMock()) {
+                return $mock;
             }
         }
 
@@ -198,7 +198,7 @@ final class VisitorLocationResolver
             $payload = null;
         }
 
-        if (! is_array($payload) || empty($payload['lat']) || empty($payload['lng'])) {
+        if (! is_array($payload) || empty($payload['lat']) || empty($payload['lng']) || empty($payload['in_ontario'])) {
             return null;
         }
 
