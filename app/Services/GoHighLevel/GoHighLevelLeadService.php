@@ -147,6 +147,8 @@ class GoHighLevelLeadService
             'name' => $name !== '' ? $name : null,
             'email' => $email !== '' ? $email : null,
             'phone' => $phone !== '' ? $phone : null,
+            'address1' => trim((string) ($lead['address'] ?? '')) ?: null,
+            'city' => trim((string) ($lead['city'] ?? '')) ?: null,
             'source' => (string) ($lead['source'] ?? 'serik.ca'),
             'tags' => $tags !== [] ? $tags : null,
             'website' => ($lead['property_url'] ?? null) ?: ($omitEmpty ? null : config('app.url')),
@@ -237,6 +239,15 @@ class GoHighLevelLeadService
         }
         if (! empty($lead['submitted_at'])) {
             $lines[] = 'Submitted date: ' . $lead['submitted_at'];
+        }
+        if (! empty($lead['address'])) {
+            $lines[] = 'Address: ' . $lead['address'];
+        }
+        foreach ((array) ($lead['note_lines'] ?? []) as $line) {
+            $line = trim((string) $line);
+            if ($line !== '') {
+                $lines[] = $line;
+            }
         }
         if (! empty($lead['message'])) {
             $lines[] = '';

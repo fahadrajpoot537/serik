@@ -30,11 +30,32 @@ class PushContactLeadToGoHighLevel
         );
 
         $fields = is_array($contact->custom_fields) ? $contact->custom_fields : [];
-        $withAttribution = function (array $lead) use ($fields): array {
-            $lead['message'] = \App\Support\LeadAttribution::appendToMessage(
-                (string) ($lead['message'] ?? ''),
-                $fields
-            );
+        $withAttribution = function (array $lead) use ($contact, $fields): array {
+            $address = trim((string) ($contact->address ?? ''));
+            if ($address !== '') {
+                $lead['address'] = $address;
+            }
+
+            $city = trim((string) ($fields['Current city'] ?? ''));
+            if ($city !== '') {
+                $lead['city'] = $city;
+            }
+
+            $lines = [];
+            foreach ($fields as $label => $value) {
+                if (! is_scalar($value)) {
+                    continue;
+                }
+                $label = trim((string) $label);
+                $value = trim((string) $value);
+                if ($label === '' || $value === '') {
+                    continue;
+                }
+                $lines[] = $label . ': ' . $value;
+            }
+            if ($lines !== []) {
+                $lead['note_lines'] = $lines;
+            }
 
             return $lead;
         };
