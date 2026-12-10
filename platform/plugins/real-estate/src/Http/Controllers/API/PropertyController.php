@@ -8125,7 +8125,7 @@ class PropertyController extends BaseController
         $spawned = $this->spawnCensusWarmProcess($propertyId);
 
         try {
-            \App\Jobs\WarmPropertyCensusJob::dispatch($propertyId);
+            \App\Jobs\WarmPropertyCensusJob::dispatchOnce($propertyId);
         } catch (\Throwable $e) {
             report($e);
             if (! $spawned) {

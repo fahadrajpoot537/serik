@@ -159,9 +159,9 @@
     $censusPropertyId = (int) $model->getKey();
     // Do NOT warm census in afterResponse sync. Queue a background job when redis/database
     // queue is available so the next visit SSR-paints; client still fetches for this request.
-    if (! $censusHasBootstrap && config('queue.default') !== 'sync') {
+    if (! $censusHasBootstrap) {
         try {
-            \App\Jobs\WarmPropertyCensusJob::dispatch($censusPropertyId);
+            \App\Jobs\WarmPropertyCensusJob::dispatchOnce($censusPropertyId);
         } catch (\Throwable $e) {
             // ignore — client fetch remains the primary path
         }

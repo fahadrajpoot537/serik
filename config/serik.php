@@ -25,6 +25,14 @@ return [
     ],
 
     /*
+    | Property pages and /api/v1/property-census queue WarmPropertyCensusJob
+    | on cache-refresh. Nothing consumes that queue unless SerikQueueCacheRefresh
+    | is running, so this stays off. Census still warms via census:warm.
+    | Turn on only after that worker is RUNNING.
+    */
+    'census_queue_warm' => filter_var(env('SERIK_CENSUS_QUEUE_WARM', false), FILTER_VALIDATE_BOOLEAN),
+
+    /*
     |--------------------------------------------------------------------------
     | Queue orchestration (monitoring, self-heal, locks) — additive only
     |--------------------------------------------------------------------------
