@@ -41,7 +41,10 @@ class ImportLiveTrebPropertyJob implements ShouldQueue
 
     public function handle(): void
     {
-        @set_time_limit(180);
+        // Process-wide on Windows. A finite limit here replaces the queue
+        // worker's unlimited timer and kills the NSSM process after this job.
+        @set_time_limit(0);
+        @ini_set('max_execution_time', '0');
 
         $listingKey = $this->listingKey;
         $started = microtime(true);

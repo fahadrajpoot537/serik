@@ -3421,7 +3421,9 @@ Artisan::command('serik:reconcile
         // 1) Duplicate external_id (should be 0 after unique index — defensive)
         $dupes = DB::select("SELECT external_id, COUNT(*) c FROM re_properties WHERE external_id IS NOT NULL AND external_id <> '' GROUP BY external_id HAVING c > 1");
         $report['duplicate_groups'] = count($dupes);
-        if ($dupes && ! $dry) {
+        $deleteDuplicates = \App\Support\SerikReconcilePolicy::deleteDuplicates($dry);
+        $report['duplicate_delete_enabled'] = $deleteDuplicates;
+        if ($dupes && $deleteDuplicates) {
             foreach ($dupes as $g) {
                 $ids = DB::table('re_properties')->where('external_id', $g->external_id)
                     ->orderByRaw('(latitude IS NOT NULL AND latitude <> 0) DESC')
@@ -3432,6 +3434,9 @@ Artisan::command('serik:reconcile
                 }
             }
             $report['duplicates_removed'] = array_sum(array_map(fn ($d) => $d->c - 1, $dupes));
+        } elseif ($dupes && ! $dry) {
+            $this->warn('Duplicate delete skipped — set SERIK_RECONCILE_DELETE_DUPLICATES=true to remove extra re_properties rows.');
+            $report['duplicates_removed'] = 0;
         }
 
         // 2) Out-of-Ontario coords
@@ -3442,7 +3447,9 @@ Artisan::command('serik:reconcile
                     ->orWhere('longitude', '>', -74.0)->orWhere('longitude', '<', -95.2);
             })->count();
         $report['out_of_ontario_coords'] = $badCoords;
-        if ($badCoords && (bool) $this->option('fix-coords') && ! $dry) {
+        $resetCoords = \App\Support\SerikReconcilePolicy::resetCoordinates($dry, (bool) $this->option('fix-coords'));
+        $report['coordinate_reset_enabled'] = $resetCoords;
+        if ($badCoords && $resetCoords) {
             DB::table('re_properties')
                 ->whereNotNull('latitude')->where('latitude', '!=', 0)
                 ->where(function ($q) {
@@ -3450,6 +3457,9 @@ Artisan::command('serik:reconcile
                         ->orWhere('longitude', '>', -74.0)->orWhere('longitude', '<', -95.2);
                 })->update(['latitude' => 0, 'longitude' => 0]);
             $report['coords_reset'] = $badCoords;
+        } elseif ($badCoords && (bool) $this->option('fix-coords') && ! $dry) {
+            $this->warn('Coordinate reset skipped — set SERIK_RECONCILE_RESET_COORDINATES=true to zero out-of-Ontario lat/lng.');
+            $report['coords_reset'] = 0;
         }
 
         // 3) Corrupt created_at years (TYPO years like 2202 / 9099)

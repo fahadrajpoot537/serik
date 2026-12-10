@@ -3,6 +3,7 @@
 namespace App\Jobs;
 
 use App\Support\PropertySearchSync;
+use App\Support\SearchBatchYield;
 use App\Support\SerikQueue;
 use App\Support\SerikQueueMetrics;
 use App\Support\SerikSafeLog;
@@ -13,6 +14,8 @@ use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Throwable;
 
 /**
@@ -80,9 +83,18 @@ class SearchBatchJob implements ShouldQueue, ShouldBeUniqueUntilProcessing
         }
 
         $batches = 0;
-        $maxBatches = max(1, (int) config('serik.search_sync.max_batches_per_job', 20));
-        $maxSeconds = max(30, min(270, (int) config('serik.search_sync.max_seconds_per_job', 240)));
-        $deadline = microtime(true) + $maxSeconds;
+        $otherWaiting = $this->otherJobsWaiting();
+        $plan = SearchBatchYield::plan(
+            $otherWaiting,
+            (int) config('serik.search_sync.max_batches_per_job', 20),
+            (int) config('serik.search_sync.max_seconds_per_job', 240),
+            filter_var(config('serik.search_sync.yield_to_other_low_jobs', true), FILTER_VALIDATE_BOOLEAN),
+            (int) config('serik.search_sync.busy_max_batches', 1),
+            (int) config('serik.search_sync.busy_max_seconds', 20),
+            (int) config('serik.search_sync.yield_delay_seconds', 5),
+        );
+        $maxBatches = $plan['max_batches'];
+        $deadline = microtime(true) + $plan['max_seconds'];
 
         try {
             while ($sync->pendingCount() > 0 && $batches < $maxBatches && microtime(true) < $deadline) {
@@ -106,11 +118,17 @@ class SearchBatchJob implements ShouldQueue, ShouldBeUniqueUntilProcessing
         }
 
         if ($sync->pendingCount() > 0) {
+            $delay = $plan['continuation_delay_seconds'];
             SerikSafeLog::write('info', '[SearchBatchJob] bounded drain yielding continuation', [
                 'batches' => $batches,
                 'remaining_pending' => $sync->pendingCount(),
+                'other_jobs_waiting' => $otherWaiting,
+                'continuation_delay_seconds' => $delay,
             ]);
-            self::dispatch();
+            $next = self::dispatch();
+            if ($delay > 0) {
+                $next->delay(now()->addSeconds($delay));
+            }
 
             return;
         }
@@ -154,5 +172,31 @@ class SearchBatchJob implements ShouldQueue, ShouldBeUniqueUntilProcessing
 
         $sync->releaseDispatchGuard();
         $sync->dispatchWorkerIfNeeded('permanent_failure_recovery');
+    }
+
+    /**
+     * Jobs already waiting on this queue, excluding SearchBatchJob itself.
+     * The row reserved for the running job stays out of the count.
+     */
+    private function otherJobsWaiting(): int
+    {
+        try {
+            if (! Schema::hasTable('jobs')) {
+                return 0;
+            }
+
+            $queue = is_string($this->queue) && $this->queue !== ''
+                ? $this->queue
+                : SerikQueue::search();
+
+            return (int) DB::table('jobs')
+                ->where('queue', $queue)
+                ->where('payload', 'not like', '%SearchBatchJob%')
+                ->where('available_at', '<=', time())
+                ->whereNull('reserved_at')
+                ->count();
+        } catch (Throwable) {
+            return 0;
+        }
     }
 }

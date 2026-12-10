@@ -79,6 +79,20 @@ class AppServiceProvider extends ServiceProvider
 
         CanonicalUrl::forceApplicationUrl();
 
+        // Register after platform providers have attached their afterResolving
+        // callbacks, so this filter sees cms:accounts:purge-expired and model:prune.
+        $this->app->booted(function (): void {
+            $this->app->afterResolving(\Illuminate\Console\Scheduling\Schedule::class, function ($schedule): void {
+                \App\Support\SerikDestructiveSchedule::guard($schedule);
+            });
+
+            if ($this->app->resolved(\Illuminate\Console\Scheduling\Schedule::class)) {
+                \App\Support\SerikDestructiveSchedule::guard(
+                    $this->app->make(\Illuminate\Console\Scheduling\Schedule::class)
+                );
+            }
+        });
+
         $this->registerAccountAuthCookieMarker();
         $this->registerQueueMetricsListeners();
 

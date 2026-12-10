@@ -93,6 +93,13 @@ return [
         // Bound one worker run so indexing cannot starve other LOW-lane work.
         'max_batches_per_job' => (int) env('SERIK_SEARCH_SYNC_MAX_BATCHES', 20),
         'max_seconds_per_job' => (int) env('SERIK_SEARCH_SYNC_MAX_SECONDS', 240),
+        // When other jobs are already waiting on the search queue, finish a short
+        // slice and delay the continuation so the worker runs them before the next
+        // 1,000-id batch. An empty queue keeps the full slice and no delay.
+        'yield_to_other_low_jobs' => filter_var(env('SERIK_SEARCH_SYNC_YIELD', true), FILTER_VALIDATE_BOOLEAN),
+        'busy_max_batches' => (int) env('SERIK_SEARCH_SYNC_BUSY_MAX_BATCHES', 1),
+        'busy_max_seconds' => (int) env('SERIK_SEARCH_SYNC_BUSY_MAX_SECONDS', 20),
+        'yield_delay_seconds' => (int) env('SERIK_SEARCH_SYNC_YIELD_DELAY', 5),
         // Requeue claimed-but-unfinished IDs after this many minutes (crash mid-index).
         'inflight_stale_minutes' => (int) env('SERIK_SEARCH_INFLIGHT_STALE', 30),
         // Retain a dispatch guard while a batch worker owns the backlog.
@@ -182,6 +189,12 @@ return [
         'image_backfill_limit' => (int) env('SERIK_IMAGE_BACKFILL_LIMIT', 50),
         // Homepage warm: keys-only skips full HTTP render when HTML cache is fresh.
         'warm_homepage_keys_only' => filter_var(env('SERIK_WARM_HOMEPAGE_KEYS_ONLY', true), FILTER_VALIDATE_BOOLEAN),
+        // Platform schedules these. Default off so a 1-minute task cannot delete
+        // accounts, audit rows, duplicate listings, or out-of-Ontario coordinates.
+        'purge_expired_accounts' => filter_var(env('SERIK_SCHEDULE_PURGE_EXPIRED_ACCOUNTS', false), FILTER_VALIDATE_BOOLEAN),
+        'prune_audit_history' => filter_var(env('SERIK_SCHEDULE_PRUNE_AUDIT_HISTORY', false), FILTER_VALIDATE_BOOLEAN),
+        'reconcile_delete_duplicates' => filter_var(env('SERIK_RECONCILE_DELETE_DUPLICATES', false), FILTER_VALIDATE_BOOLEAN),
+        'reconcile_reset_coordinates' => filter_var(env('SERIK_RECONCILE_RESET_COORDINATES', false), FILTER_VALIDATE_BOOLEAN),
     ],
 
     /*

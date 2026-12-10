@@ -54,7 +54,10 @@ class SyncLiveJob implements ShouldQueue, ShouldBeUnique
 
     public function handle(PropertyController $controller): void
     {
-        @set_time_limit(180);
+        // Process-wide on Windows. A finite limit here replaces the queue
+        // worker's unlimited timer and kills the NSSM process after this job.
+        @set_time_limit(0);
+        @ini_set('max_execution_time', '0');
         @ini_set('memory_limit', '512M');
 
         $lock = Cache::lock('serik_sync_live_lock', 240);
