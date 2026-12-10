@@ -130,6 +130,8 @@ class SyncPropertyHistoryJob implements ShouldQueue, ShouldBeUniqueUntilProcessi
             try {
                 $op = 'sync_address_history';
                 // Stay under job timeout (90s). Windows does not enforce pcntl job timeout.
+                // Each AMP call is capped at 3s / 1 attempt so one listing cannot sit on AMP.
+                \App\Support\AmpRequestBudget::useShort();
                 $stats = TrebPropertyHelper::syncAddressHistoryForListing(
                     $listingKey,
                     false,
@@ -152,6 +154,7 @@ class SyncPropertyHistoryJob implements ShouldQueue, ShouldBeUniqueUntilProcessi
                     'last_op' => $stats['last_op'] ?? $op,
                 ]);
             } finally {
+                \App\Support\AmpRequestBudget::reset();
                 optional($lock)->release();
                 Cache::forget($queuedKey);
             }

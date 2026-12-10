@@ -7823,11 +7823,10 @@ class PropertyController extends BaseController
             }
         }
         if (! isset($history)) {
-            $history = TrebPropertyHelper::fetchListingHistoryFast($listingKey, $local);
-            // Short TTL only — long-lived Fast stubs were hiding AMP siblings after sync.
-            if ($history !== []) {
-                Cache::put($detailCacheKey, $history, 90);
-            }
+            // Local stub only. shouldSkipRemoteAmpFetch is true for this route,
+            // so this does not call AMP or the address FULLTEXT scan. The warm
+            // job fills this same cache key.
+            $history = TrebPropertyHelper::fetchListingHistoryForDetail($listingKey, $local);
         }
 
         // Background AMP sibling sync (capped) — one flight per listing key.

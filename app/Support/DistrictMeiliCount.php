@@ -21,7 +21,7 @@ final class DistrictMeiliCount
 
         $minRatio ??= self::configuredRatio();
         if ($minRatio <= 0 || $minRatio > 1) {
-            $minRatio = 0.5;
+            $minRatio = 0.95;
         }
 
         return $meiliTotal >= (int) floor($mysqlTotal * $minRatio);
@@ -31,7 +31,7 @@ final class DistrictMeiliCount
     {
         try {
             if (function_exists('app') && app()->bound('config')) {
-                return (float) config('serik.district_meili_min_ratio', 0.5);
+                return (float) config('serik.district_meili_min_ratio', 0.95);
             }
         } catch (\Throwable) {
         }
@@ -41,6 +41,6 @@ final class DistrictMeiliCount
             return (float) $fromEnv;
         }
 
-        return 0.5;
+        return 0.95;
     }
 }

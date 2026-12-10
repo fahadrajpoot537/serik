@@ -19,7 +19,19 @@ class TrebPropertyHelper
             return false;
         }
 
-        $request = request();
+        return self::requestSkipsRemoteAmp(request());
+    }
+
+    public static function requestSkipsRemoteAmp($request): bool
+    {
+        if ($request === null) {
+            return false;
+        }
+
+        // These two tabs must return local/cache data. AMP runs on the low queue.
+        if ($request->is('api/v1/listing-history/*') || $request->is('api/v1/price-changes/*')) {
+            return true;
+        }
 
         if ($request->is('api/*')) {
             return false;
@@ -3142,12 +3154,17 @@ class TrebPropertyHelper
 
     protected static function schedulePriceChangesWarm(string $listingKey, ?array $local, string $cacheKey): void
     {
+        if (! Cache::add('serik:price-warm:' . $listingKey, 1, 180)) {
+            return;
+        }
+
         dispatch(function () use ($listingKey, $local, $cacheKey): void {
             $existing = Cache::get($cacheKey);
             if (is_array($existing) && $existing !== []) {
                 return;
             }
 
+            \App\Support\AmpRequestBudget::useShort();
             try {
                 $localChanges = self::extractPriceChangesFromPropertyHistory($listingKey);
                 $changes = $localChanges;
@@ -3174,6 +3191,8 @@ class TrebPropertyHelper
                     report($e);
                 } catch (\Throwable) {
                 }
+            } finally {
+                \App\Support\AmpRequestBudget::reset();
             }
         })->onQueue(\App\Support\SerikQueue::low());
     }
@@ -3500,11 +3519,16 @@ class TrebPropertyHelper
         ?array $ampRecord,
         string $cacheKey
     ): void {
+        if (! Cache::add('serik:history-warm:' . md5($cacheKey), 1, 180)) {
+            return;
+        }
+
         dispatch(function () use ($listingKey, $local, $ampRecord, $cacheKey): void {
             if (Cache::has($cacheKey)) {
                 return;
             }
 
+            \App\Support\AmpRequestBudget::useShort();
             try {
                 // Queue workers have no HTTP session. Derive viewer mode from the
                 // cache key suffix so `_auth` is never filled with guest-locked rows.
@@ -3515,6 +3539,8 @@ class TrebPropertyHelper
                     report($e);
                 } catch (\Throwable) {
                 }
+            } finally {
+                \App\Support\AmpRequestBudget::reset();
             }
         })->onQueue(\App\Support\SerikQueue::low());
     }
@@ -4103,6 +4129,8 @@ class TrebPropertyHelper
         string $tokenProfile = 'all'
     ): array {
         $url = self::clampAmpODataTopForMediaExpand($url);
+        $timeout = \App\Support\AmpRequestBudget::timeout($timeout);
+        $maxAttempts = \App\Support\AmpRequestBudget::attempts($maxAttempts);
 
         $result = [
             'ok' => false,

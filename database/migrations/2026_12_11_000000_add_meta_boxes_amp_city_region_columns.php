@@ -16,15 +16,16 @@ use Illuminate\Support\Facades\Schema;
  * MariaDB (local XAMPP only): PERSISTENT columns. That path rewrites the
  * table. Do not use it as the live timing.
  *
- * Measured on MySQL 8.0.40, not on live: 637,999 rows of 3,606-byte JSON
- * (one snapshot per local property; live meta_boxes count was not available),
- * innodb_buffer_pool_size 512M.
+ * Measured on MySQL 8.0.40 (scratch server, not live), 637,999 rows of
+ * 3,606-byte JSON, innodb_buffer_pool_size 512M:
  *   VIRTUAL columns: 3.8s then 0.1s
- *   two INPLACE indexes: 151s then 229s (about 6.4 minutes total)
- *   concurrent inserts during the index build: max 0.83s, none waited 1s
- *   invalid JSON stored NULL; a 200-char City was trimmed to 80
- *   rollback (drop indexes and columns): 0.3s
- * Scale roughly with snapshot row count. A larger live buffer pool can be faster.
+ *   two INPLACE indexes: 151s + 229s
+ *   concurrent inserts during the index build stayed under 1s (max 0.83s)
+ *   rollback: 0.3s
+ * Live is MySQL 8.0.46 with 319,665 amp_snapshot rows (about half the test).
+ * Index time scales with row count, so expect about 3.2 minutes there
+ * (about 190s of index builds plus a few seconds for the virtual columns).
+ * A larger live buffer pool can be faster. Rollback stays under a second.
  *
  * Rollback: php artisan migrate:rollback --step=1
  * That drops the two indexes, then the two generated columns, online on MySQL 8.

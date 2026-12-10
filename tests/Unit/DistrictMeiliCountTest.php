@@ -24,4 +24,11 @@ class DistrictMeiliCountTest extends TestCase
         $this->assertTrue(DistrictMeiliCount::agrees(1400, 1000, 0.5));
         $this->assertTrue(DistrictMeiliCount::agrees(0, 0, 0.5));
     }
+
+    public function test_default_bar_is_95_percent_of_mysql(): void
+    {
+        $this->assertSame(0.95, DistrictMeiliCount::configuredRatio());
+        $this->assertFalse(DistrictMeiliCount::agrees(949, 1000));
+        $this->assertTrue(DistrictMeiliCount::agrees(950, 1000));
+    }
 }

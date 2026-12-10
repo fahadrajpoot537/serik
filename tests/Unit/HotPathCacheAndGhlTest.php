@@ -12,6 +12,7 @@ use App\Services\GoHighLevel\GoHighLevelShowingSyncService;
 use App\Services\GoHighLevel\GoHighLevelMlsPendingService;
 use App\Support\OntarioSeoPageCache;
 use Illuminate\Http\Request;
+use Theme\homzen\Supports\TrebPropertyHelper;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Schema;
@@ -32,6 +33,13 @@ class HotPathCacheAndGhlTest extends TestCase
     {
         Mockery::close();
         parent::tearDown();
+    }
+
+    public function test_listing_history_and_price_changes_skip_remote_amp(): void
+    {
+        $this->assertTrue(TrebPropertyHelper::requestSkipsRemoteAmp(Request::create('/api/v1/listing-history/W1', 'GET')));
+        $this->assertTrue(TrebPropertyHelper::requestSkipsRemoteAmp(Request::create('/api/v1/price-changes/W1', 'GET')));
+        $this->assertFalse(TrebPropertyHelper::requestSkipsRemoteAmp(Request::create('/api/v1/map-properties', 'GET')));
     }
 
     public function test_district_sql_uses_json_until_the_lookup_columns_exist(): void

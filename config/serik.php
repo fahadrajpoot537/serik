@@ -283,9 +283,9 @@ return [
     /*
     | Etobicoke uses Meili only while its total is at least this fraction of
     | the MySQL district count. Below that, or when Meili is down, SQL is used.
-    | Default 0.5. Raise toward 1 to require a closer match.
+    | Default 0.95.
     */
-    'district_meili_min_ratio' => (float) env('SERIK_DISTRICT_MEILI_MIN_RATIO', 0.5),
+    'district_meili_min_ratio' => (float) env('SERIK_DISTRICT_MEILI_MIN_RATIO', 0.95),
 
     /*
     |--------------------------------------------------------------------------
