@@ -342,6 +342,8 @@ $app = Application::configure(basePath: dirname(__DIR__))
         $middleware->prepend(\App\Http\Middleware\SerikSecurityHeadersMiddleware::class);
         $middleware->prepend(\App\Http\Middleware\RequestCorrelationMiddleware::class);
         $middleware->prependToGroup('api', \App\Http\Middleware\SerikApiTimeBudgetMiddleware::class);
+        // Last prepend runs first: answer community-index before the plugin controller.
+        $middleware->prependToGroup('api', \App\Http\Middleware\CommunityIndexGuardMiddleware::class);
         \Illuminate\Foundation\Http\Middleware\PreventRequestsDuringMaintenance::except('/health/live');
         \Illuminate\Foundation\Http\Middleware\PreventRequestsDuringMaintenance::except('/health/ready');
         $middleware->appendToGroup('web', \App\Http\Middleware\CacheHomepageResponseMiddleware::class);
