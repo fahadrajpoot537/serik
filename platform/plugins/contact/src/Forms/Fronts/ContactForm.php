@@ -297,6 +297,8 @@ class ContactForm extends FormFront
                         <div class="contact-message contact-error-message" style="display: none"></div>
                     HTML)
             );
+
+        \App\Support\LeadAttribution::addFields($this);
     }
 
     protected function addWrappedField(string $name, string $type, array|Arrayable $options): static

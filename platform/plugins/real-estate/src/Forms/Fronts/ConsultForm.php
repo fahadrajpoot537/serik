@@ -144,6 +144,8 @@ class ConsultForm extends FormFront
                 ButtonFieldOption::make()
                     ->label(trans('plugins/real-estate::consult.send_consult'))
             );
+
+        \App\Support\LeadAttribution::addFields($this);
     }
 
     public function renderForm(array $options = [], bool $showStart = true, bool $showFields = true, bool $showEnd = true): string

@@ -95,6 +95,9 @@ class ContactService
                     })->all();
             }
 
+            $existingFields = is_array($data['custom_fields'] ?? null) ? $data['custom_fields'] : [];
+            $data['custom_fields'] = array_merge($existingFields, \App\Support\LeadAttribution::storedFields(request()));
+
             $contact = $form->getModel();
 
             $contact->fill($data)->save();

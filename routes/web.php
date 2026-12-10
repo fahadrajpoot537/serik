@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\AgentContactController;
 use App\Http\Controllers\Auth\FreshCsrfTokenController;
 use App\Http\Controllers\GoHighLevelWebhookController;
 use App\Http\Controllers\TrebWebpController;
@@ -10,6 +11,10 @@ use Illuminate\Support\Facades\Route;
 
 Route::get('/auth/csrf-token', FreshCsrfTokenController::class)
     ->name('auth.csrf-token');
+
+Route::get('/agents/{account}/contact', [AgentContactController::class, 'show'])
+    ->whereNumber('account')
+    ->name('public.agent-contact');
 
 // Canonical Terms page slug is term-and-conditions; keep old URLs working.
 Route::redirect('/terms-of-service', '/term-and-conditions', 301);

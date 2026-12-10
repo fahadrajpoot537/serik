@@ -31,10 +31,7 @@ final class AgentInquiryFormContext
             return null;
         }
 
-        return url('/contact-us') . '?' . http_build_query([
-            self::REQUEST_CONTEXT_KEY => self::CONTEXT_KEY,
-            self::REQUEST_AGENT_KEY => $account->getKey(),
-        ]);
+        return route('public.agent-contact', ['account' => $account->getKey()]);
     }
 
     public static function isContactable(?Account $account): bool

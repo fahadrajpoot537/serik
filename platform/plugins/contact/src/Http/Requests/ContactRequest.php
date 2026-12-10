@@ -98,6 +98,7 @@ class ContactRequest extends Request
             'content' => trans('plugins/contact::contact.form_content'),
             'subject' => trans('plugins/contact::contact.form_subject'),
             'address' => trans('plugins/contact::contact.form_address'),
+            ...\App\Support\LeadAttribution::attributes(),
             'agree_terms_and_policy' => trans('plugins/contact::contact.agree_terms_and_policy'),
             'contact_custom_fields' => trans('plugins/contact::contact.custom_fields'),
         ];
@@ -115,6 +116,7 @@ class ContactRequest extends Request
     {
         return [
             'agree_terms_and_policy.accepted' => trans('plugins/contact::contact.must_agree_terms'),
+            ...\App\Support\LeadAttribution::messages(),
         ];
     }
 

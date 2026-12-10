@@ -481,6 +481,10 @@ app()->booted(function (): void {
 
             return $rules;
         }, 10, 2);
+
+        add_filter('contact_request_rules', function (array $rules): array {
+            return array_merge($rules, \App\Support\LeadAttribution::rules());
+        }, 200, 1);
     }
 
     if (is_plugin_active('newsletter')) {

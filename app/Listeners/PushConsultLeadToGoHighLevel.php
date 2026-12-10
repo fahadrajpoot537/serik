@@ -17,11 +17,17 @@ class PushConsultLeadToGoHighLevel
         $consult = $event->consult;
         $phone = PhoneNumberNormalizer::normalize((string) ($consult->phone ?? '')) ?? '';
 
+        $fields = is_array($consult->custom_fields) ? $consult->custom_fields : [];
+
         $this->ghl->pushAfterResponse([
             'name' => (string) ($consult->name ?? ''),
             'email' => (string) ($consult->email ?? ''),
             'phone' => $phone,
-            'message' => (string) ($consult->content ?? ''),
+            'message' => \App\Support\LeadAttribution::appendToMessage(
+                (string) ($consult->content ?? ''),
+                $fields,
+                (string) ($consult->ip_address ?? '')
+            ),
             'property_name' => $event->propertyName,
             'property_url' => $event->propertyUrl,
             'source' => $event->sourceLabel,

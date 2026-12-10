@@ -76,13 +76,14 @@ class SendConsultRequest extends Request
 
         $rules['phone'] = ['bail', 'required', 'string', new ConsultPhoneNumber()];
 
-        return $rules;
+        return $rules + \App\Support\LeadAttribution::rules();
     }
 
     public function messages(): array
     {
         return [
             'phone.required' => PhoneNumberNormalizer::REQUIRED_MESSAGE,
+            ...\App\Support\LeadAttribution::messages(),
         ];
     }
 
@@ -115,6 +116,7 @@ class SendConsultRequest extends Request
             'phone' => trans('plugins/real-estate::consult.form_phone'),
             'email' => trans('plugins/real-estate::consult.form_email'),
             'content' => trans('plugins/real-estate::consult.form_content'),
+            ...\App\Support\LeadAttribution::attributes(),
         ] + (is_plugin_active('captcha') ? Captcha::attributes() : []);
 
         $customFields = $this->getCustomFields();

@@ -109,6 +109,8 @@ class ConsultController extends BaseController
                     })->all();
             }
 
+            $data = \App\Support\LeadAttribution::applyToConsultPayload($data, $request);
+
             $consult = Consult::query()->create($data);
 
             $referer = strtolower((string) $request->headers->get('referer', ''));
