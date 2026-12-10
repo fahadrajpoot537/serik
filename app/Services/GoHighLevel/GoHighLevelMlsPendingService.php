@@ -65,6 +65,13 @@ class GoHighLevelMlsPendingService
                     ->first();
             }
 
+            if ($existing && $existing->status === GhlMlsSyncTask::STATUS_UNRESOLVED) {
+                $mapper = app(GoHighLevelShowingFieldMapper::class);
+                if (! $mapper->hasLocalProperty($mlsNumber)) {
+                    return $existing;
+                }
+            }
+
             if ($existing) {
                 $sameShowing = $showingRecordId !== null
                     && strtolower(trim((string) $existing->showing_record_id)) === $showingRecordId;

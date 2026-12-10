@@ -456,6 +456,27 @@ class PropertySearchService
     }
 
     /**
+     * True after the amp_city / amp_region generated columns exist.
+     * Those columns replace JSON_EXTRACT on the request path.
+     */
+    public function hasAmpLookupColumns(): bool
+    {
+        static $ready = null;
+        if ($ready !== null) {
+            return $ready;
+        }
+
+        try {
+            $ready = \Illuminate\Support\Facades\Schema::hasColumn('meta_boxes', 'amp_city')
+                && \Illuminate\Support\Facades\Schema::hasColumn('meta_boxes', 'amp_region');
+        } catch (Throwable) {
+            $ready = false;
+        }
+
+        return $ready;
+    }
+
+    /**
      * MLS rows use a neighborhood as the address city segment (Ottawa Centre),
      * not the metro name alone. Exact city filters blank those landings.
      */
@@ -538,17 +559,25 @@ class PropertySearchService
 
         return SerikCache::remember($cacheKey, 1800, function () use ($districts, $limit) {
             $districts = array_values(array_unique(array_map('strval', $districts)));
-            $placeholders = implode(',', array_fill(0, count($districts), '?'));
+            $limit = max(1, min($limit, 8000));
 
-            $ids = DB::table('meta_boxes as mb')
+            $query = DB::table('meta_boxes as mb')
                 ->where('mb.meta_key', 'amp_snapshot')
-                ->where('mb.reference_type', Property::class)
-                ->whereRaw(
+                ->where('mb.reference_type', Property::class);
+
+            if ($this->hasAmpLookupColumns()) {
+                $query->whereIn('mb.amp_city', $districts);
+            } else {
+                $placeholders = implode(',', array_fill(0, count($districts), '?'));
+                $query->whereRaw(
                     'JSON_UNQUOTE(JSON_EXTRACT(mb.meta_value, "$.City")) IN (' . $placeholders . ')',
                     $districts
-                )
+                );
+            }
+
+            $ids = $query
                 ->orderByDesc('mb.reference_id')
-                ->limit(max(1, min($limit, 8000)))
+                ->limit($limit)
                 ->pluck('mb.reference_id')
                 ->map(static fn ($id) => (int) $id)
                 ->unique()
@@ -813,18 +842,22 @@ class PropertySearchService
      */
     private function getCommunityIndex(): array
     {
-        return SerikCache::remember('serik_community_index_v6', 21600, function () {
-            $rows = $this->communityRegionQuery()
-                ->select([
-                    DB::raw('JSON_UNQUOTE(JSON_EXTRACT(mb.meta_value, "$.CityRegion")) as raw_region'),
-                    DB::raw('JSON_UNQUOTE(JSON_EXTRACT(mb.meta_value, "$.City")) as raw_city'),
-                    DB::raw('AVG(CASE WHEN p.latitude != 0 AND p.longitude != 0 THEN p.latitude END) as avg_lat'),
-                    DB::raw('AVG(CASE WHEN p.latitude != 0 AND p.longitude != 0 THEN p.longitude END) as avg_lng'),
-                    DB::raw('COUNT(*) as cnt'),
-                ])
-                ->groupBy('raw_region', 'raw_city')
-                ->orderByDesc('cnt')
-                ->get();
+        return SerikCache::remember('serik_community_index_v7', 21600, function () {
+            // One sample coordinate per community. Averaging every listing joins
+            // the whole properties table and was ~12s even after the JSON columns.
+            $rows = $this->hasAmpLookupColumns()
+                ? $this->communityIndexFromLookupColumns()
+                : $this->communityRegionQuery()
+                    ->select([
+                        DB::raw('JSON_UNQUOTE(JSON_EXTRACT(mb.meta_value, "$.CityRegion")) as raw_region'),
+                        DB::raw('JSON_UNQUOTE(JSON_EXTRACT(mb.meta_value, "$.City")) as raw_city'),
+                        DB::raw('AVG(CASE WHEN p.latitude != 0 AND p.longitude != 0 THEN p.latitude END) as avg_lat'),
+                        DB::raw('AVG(CASE WHEN p.latitude != 0 AND p.longitude != 0 THEN p.longitude END) as avg_lng'),
+                        DB::raw('COUNT(*) as cnt'),
+                    ])
+                    ->groupBy('raw_region', 'raw_city')
+                    ->orderByDesc('cnt')
+                    ->get();
 
             $index = [];
 
@@ -953,6 +986,46 @@ class PropertySearchService
         return '';
     }
 
+    /**
+     * @return list<object>
+     */
+    private function communityIndexFromLookupColumns(): array
+    {
+        $groups = DB::select(
+            'SELECT amp_region AS raw_region, amp_city AS raw_city, COUNT(*) AS cnt, MAX(reference_id) AS sample_id
+             FROM meta_boxes
+             WHERE meta_key = ? AND reference_type = ? AND amp_region IS NOT NULL AND amp_region <> ""
+             GROUP BY amp_region, amp_city',
+            ['amp_snapshot', Property::class]
+        );
+
+        $ids = [];
+        foreach ($groups as $group) {
+            $id = (int) ($group->sample_id ?? 0);
+            if ($id > 0) {
+                $ids[] = $id;
+            }
+        }
+
+        $coords = $ids === []
+            ? collect()
+            : DB::table('re_properties')->whereIn('id', $ids)->get(['id', 'latitude', 'longitude'])->keyBy('id');
+
+        foreach ($groups as $group) {
+            $point = $coords->get((int) ($group->sample_id ?? 0));
+            $lat = $point->latitude ?? null;
+            $lng = $point->longitude ?? null;
+            $group->avg_lat = (is_numeric($lat) && is_numeric($lng) && (float) $lat != 0.0 && (float) $lng != 0.0)
+                ? (float) $lat
+                : null;
+            $group->avg_lng = $group->avg_lat === null ? null : (float) $lng;
+        }
+
+        usort($groups, static fn ($a, $b) => ((int) $b->cnt) <=> ((int) $a->cnt));
+
+        return $groups;
+    }
+
     private function communityRegionQuery(): Builder
     {
         $excluded = array_values(array_unique(array_merge(
@@ -1053,7 +1126,18 @@ class PropertySearchService
             $filters[] = 'transaction_type = "' . $this->escape($opts['transaction']) . '"';
         }
 
-        if (! empty($opts['city'])) {
+        if (! empty($opts['cities']) && is_array($opts['cities'])) {
+            $vals = [];
+            foreach ($opts['cities'] as $cityName) {
+                $cityName = trim((string) $cityName);
+                if ($cityName !== '') {
+                    $vals[] = '"' . $this->escape($cityName) . '"';
+                }
+            }
+            if ($vals !== []) {
+                $filters[] = 'city IN [' . implode(', ', $vals) . ']';
+            }
+        } elseif (! empty($opts['city'])) {
             $filters[] = 'city = "' . $this->escape($opts['city']) . '"';
         }
 

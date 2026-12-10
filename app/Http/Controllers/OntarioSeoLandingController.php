@@ -12,11 +12,19 @@ class OntarioSeoLandingController extends Controller
 {
     public function show(Request $request, string $seo)
     {
+        $forceRebuild = (bool) $request->attributes->get('ontario_force_rebuild');
         $cacheKey = $this->pageCacheKey($request, $seo);
-        if ($cacheKey !== null) {
+        if ($cacheKey !== null && ! $forceRebuild) {
             $cached = OntarioSeoPageCache::get($cacheKey);
             if ($cached !== null) {
                 return $this->cachedResponse($cached, 'HIT');
+            }
+
+            $stale = OntarioSeoPageCache::getStale($cacheKey);
+            if ($stale !== null) {
+                OntarioSeoPageCache::queueRefresh($request, $seo);
+
+                return $this->cachedResponse($stale, 'STALE');
             }
         }
 

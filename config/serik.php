@@ -259,14 +259,20 @@ return [
     */
     'community_index' => [
         'guard' => filter_var(env('SERIK_COMMUNITY_INDEX_GUARD', true), FILTER_VALIDATE_BOOLEAN),
-        'timeout_ms' => (int) env('SERIK_COMMUNITY_INDEX_TIMEOUT_MS', 4000),
+        'timeout_ms' => (int) env('SERIK_COMMUNITY_INDEX_TIMEOUT_MS', 20000),
         'lock_seconds' => (int) env('SERIK_COMMUNITY_INDEX_LOCK_SECONDS', 12),
-        'wait_seconds' => (int) env('SERIK_COMMUNITY_INDEX_WAIT_SECONDS', 2),
+        'wait_seconds' => (int) env('SERIK_COMMUNITY_INDEX_WAIT_SECONDS', 0),
         'ttl' => (int) env('SERIK_COMMUNITY_INDEX_TTL', 21600),
         'stale_ttl' => (int) env('SERIK_COMMUNITY_INDEX_STALE_TTL', 604800),
         'failure_ttl' => (int) env('SERIK_COMMUNITY_INDEX_FAILURE_TTL', 30),
         'require_statement_timeout' => filter_var(env('SERIK_COMMUNITY_INDEX_REQUIRE_TIMEOUT', true), FILTER_VALIDATE_BOOLEAN),
     ],
+
+    /*
+    | Ontario landing HTML. A stale page is returned immediately and refreshed
+    | on the low queue. Rollback: SERIK_ONTARIO_SERVE_STALE=false
+    */
+    'ontario_serve_stale' => filter_var(env('SERIK_ONTARIO_SERVE_STALE', true), FILTER_VALIDATE_BOOLEAN),
 
     /*
     |--------------------------------------------------------------------------

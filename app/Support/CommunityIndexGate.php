@@ -56,7 +56,7 @@ final class CommunityIndexGate
             (int) config('serik.community_index.lock_seconds', 12),
             (int) ceil($timeoutMs / 1000) + 4
         );
-        $waitSeconds = max(0, (int) config('serik.community_index.wait_seconds', 2));
+        $waitSeconds = max(0, (int) config('serik.community_index.wait_seconds', 0));
         $source = 'MISS';
 
         try {

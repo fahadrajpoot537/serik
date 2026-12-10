@@ -30,6 +30,13 @@ class GoHighLevelShowingSyncService
             throw new \RuntimeException('GHL MLS sync is disabled.');
         }
 
+        if (
+            $task->status === GhlMlsSyncTask::STATUS_UNRESOLVED
+            && ! app(GoHighLevelShowingFieldMapper::class)->hasLocalProperty((string) $task->mls_number)
+        ) {
+            return $task;
+        }
+
         $task->status = GhlMlsSyncTask::STATUS_PROCESSING;
         $task->started_at = now();
         $task->attempts = (int) $task->attempts + 1;
@@ -439,9 +446,32 @@ class GoHighLevelShowingSyncService
 
     public function markFailed(GhlMlsSyncTask $task, \Throwable $e): void
     {
-        $task->status = GhlMlsSyncTask::STATUS_FAILED;
+        $unresolved = $e instanceof GoHighLevelPermanentException
+            && str_starts_with($e->getMessage(), 'Property not found for MLS ');
+        $alreadyUnresolved = $unresolved
+            && $task->status === GhlMlsSyncTask::STATUS_UNRESOLVED;
+
+        $task->status = $unresolved
+            ? GhlMlsSyncTask::STATUS_UNRESOLVED
+            : GhlMlsSyncTask::STATUS_FAILED;
         $task->last_error = mb_substr($e->getMessage(), 0, 2000);
         $task->save();
+
+        if ($unresolved) {
+            if ($alreadyUnresolved) {
+                return;
+            }
+
+            Log::channel('ghl_sync')->warning('GoHighLevel Showings MLS unresolved — stopped retrying', [
+                'task_id' => $task->id,
+                'contact_id' => $task->contact_id,
+                'mls' => $task->mls_number,
+                'showing_record_id' => $task->showing_record_id,
+                'message' => $e->getMessage(),
+            ]);
+
+            return;
+        }
 
         Log::channel('ghl_sync')->warning('GoHighLevel Showings CO sync failed', [
             'task_id' => $task->id,

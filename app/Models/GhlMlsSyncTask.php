@@ -31,6 +31,9 @@ class GhlMlsSyncTask extends Model
 
     public const STATUS_FAILED = 'failed';
 
+    /** MLS is not in Serik or TREB. The Showings row is kept; the poll must not retry it. */
+    public const STATUS_UNRESOLVED = 'unresolved';
+
     protected $table = 'ghl_mls_sync_tasks';
 
     protected $fillable = [

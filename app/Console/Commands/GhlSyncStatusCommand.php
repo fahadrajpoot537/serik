@@ -41,6 +41,14 @@ class GhlSyncStatusCommand extends Command
             ->orderByDesc('updated_at')
             ->first(['id', 'mls_number', 'contact_id', 'last_error', 'updated_at']);
 
+        $unresolved = GhlMlsSyncTask::query()
+            ->where('status', GhlMlsSyncTask::STATUS_UNRESOLVED)
+            ->orderByDesc('updated_at')
+            ->limit(20)
+            ->get(['id', 'mls_number', 'showing_record_id', 'last_error', 'updated_at'])
+            ->map(fn ($row) => $row->toArray())
+            ->all();
+
         $payload = [
             'enabled' => (bool) config('services.gohighlevel.enabled'),
             'mls_sync_enabled' => (bool) config('gohighlevel.mls_sync.enabled', true),
@@ -51,6 +59,7 @@ class GhlSyncStatusCommand extends Command
             'circuit' => GoHighLevelCircuitBreaker::snapshot(),
             'last_completed' => $lastCompleted?->toArray(),
             'last_failed' => $lastFailed?->toArray(),
+            'unresolved_mls' => $unresolved,
         ];
 
         if ($this->option('json')) {
@@ -92,6 +101,19 @@ class GhlSyncStatusCommand extends Command
             ['avg_webhook_ms', $hour['avg_webhook_ms'] ?? '-'],
             ['avg_job_ms', $hour['avg_job_ms'] ?? '-'],
         ]);
+
+        if ($unresolved !== []) {
+            $this->warn('Unresolved MLS (kept in Showings, not retried):');
+            $this->table(
+                ['id', 'mls', 'showing_record_id', 'last_error'],
+                array_map(fn ($row) => [
+                    $row['id'] ?? '',
+                    $row['mls_number'] ?? '',
+                    $row['showing_record_id'] ?? '',
+                    $row['last_error'] ?? '',
+                ], $unresolved)
+            );
+        }
 
         return self::SUCCESS;
     }

@@ -41,7 +41,7 @@ class GoHighLevelShowingFieldMapper
         } elseif (is_array($remote) && $remote !== []) {
             $record = $remote;
         } else {
-            throw new \RuntimeException('Property not found for MLS ' . $mls);
+            throw new GoHighLevelPermanentException('Property not found for MLS ' . $mls);
         }
 
         $rooms = [];
@@ -646,6 +646,26 @@ class GoHighLevelShowingFieldMapper
         $value = preg_replace('/[^a-z0-9]+/', '', $value) ?? '';
 
         return $value;
+    }
+
+    /**
+     * Indexed local lookup only. No TREB HTTP. Used to stop permanent MLS misses
+     * from being polled forever, and to resume when the listing arrives later.
+     */
+    public function hasLocalProperty(string $mls): bool
+    {
+        $mls = strtoupper(trim($mls));
+        if ($mls === '' || ! class_exists(\Botble\RealEstate\Models\Property::class)) {
+            return false;
+        }
+
+        try {
+            return \Botble\RealEstate\Models\Property::query()
+                ->whereIn('external_id', array_values(array_unique([$mls, strtolower($mls)])))
+                ->exists();
+        } catch (\Throwable) {
+            return false;
+        }
     }
 
     /**

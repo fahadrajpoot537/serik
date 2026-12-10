@@ -452,7 +452,11 @@ class PropertyRepository extends RepositoriesAbstract implements PropertyInterfa
             $pagedBrowse = $isBrowseListing && (($params['paginate']['type'] ?? '') === 'simplePaginate');
             $isDistrictCity = $search->hasTrebDistrictMapping($locationSearch);
 
-            if ($pagedBrowse && $locationSearch !== '' && ! $isDistrictCity) {
+            if ($pagedBrowse && $isDistrictCity && $search->isAvailable() && ! $wantSold) {
+                // Etobicoke and the other former cities are Meili `city` values
+                // like "Toronto W01", not "Etobicoke". browseMeiliIds filters
+                // that list. Do not JSON-scan amp_snapshot or whereIn 8000 ids.
+            } elseif ($pagedBrowse && $locationSearch !== '' && ! $isDistrictCity) {
                 // Listing pages hydrate 12 Meili IDs in browsePageIdsViaMeili.
                 // Skip 800–8000 city whereIn (and JSON district scans) on TTFB.
                 // Sold / Meili-down: always pin city so SQL pagination stays in-city.
@@ -772,11 +776,12 @@ class PropertyRepository extends RepositoriesAbstract implements PropertyInterfa
         $location = trim((string) ($filters['location'] ?? ''));
         $locationCity = $location !== '' ? trim(explode(',', $location)[0]) : '';
         if ($locationCity !== '' && $this->locationUsesTrebDistricts($filters)) {
-            // Meili `city=Etobicoke` only matches rare address-city rows. SQL
-            // paginates the TREB district ID set from constrainQueryToCity.
-            return null;
-        }
-        if ($locationCity !== '' && strcasecmp($locationCity, 'ontario') !== 0) {
+            $codes = app(\Botble\RealEstate\Services\PropertySearchService::class)
+                ->trebDistrictCodes($locationCity);
+            if ($codes !== []) {
+                $opts['cities'] = $codes;
+            }
+        } elseif ($locationCity !== '' && strcasecmp($locationCity, 'ontario') !== 0) {
             $opts['city'] = $locationCity;
         }
 
@@ -906,7 +911,17 @@ class PropertyRepository extends RepositoriesAbstract implements PropertyInterfa
                 return $sqlTotal;
             }
         } else {
-            // District ID sets are hundreds of PKs — COUNT is cheap and accurate.
+            // District cities (Etobicoke → Toronto W01…). Meili city IN (...) is
+            // the total. SQL COUNT only after the indexed district id constraint
+            // is already on $query (Meili down).
+            $meiliTotal = $this->estimateBrowseTotalViaMeili($filters);
+            if ($meiliTotal !== null) {
+                Cache::put($cacheKey, $meiliTotal, $ttl);
+                Cache::put($cacheKey . ':last', $meiliTotal, 86400);
+
+                return $meiliTotal;
+            }
+
             $total = (int) (clone $query)->toBase()->count('re_properties.id');
             Cache::put($cacheKey, $total, $ttl);
             Cache::put($cacheKey . ':last', $total, 86400);
@@ -1060,17 +1075,18 @@ class PropertyRepository extends RepositoriesAbstract implements PropertyInterfa
             ];
         }
 
-        if ($this->locationUsesTrebDistricts($filters)) {
-            return null;
-        }
-
         $keyword = '';
         $location = trim((string) ($filters['location'] ?? ''));
+        $search = app(\Botble\RealEstate\Services\PropertySearchService::class);
         if ($location !== '') {
             $parts = explode(',', $location);
             $city = trim($parts[0]);
-            if ($city !== '' && strcasecmp($city, 'ontario') !== 0) {
-                $search = app(\Botble\RealEstate\Services\PropertySearchService::class);
+            if ($city !== '' && strcasecmp($city, 'ontario') !== 0 && $search->hasTrebDistrictMapping($city)) {
+                $codes = $search->trebDistrictCodes($city);
+                if ($codes !== []) {
+                    $opts['cities'] = $codes;
+                }
+            } elseif ($city !== '' && strcasecmp($city, 'ontario') !== 0) {
                 if ($search->cityUsesFragmentLocation($city)) {
                     // Keyword path — exact Meili city facet is the neighborhood.
                     $keyword = $city;

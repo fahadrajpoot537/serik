@@ -141,14 +141,20 @@ class EarlyHomepageCacheMiddleware
 
         $key = \App\Support\OntarioSeoPageCache::key($request, $matches[1], ':anon');
         $cached = \App\Support\OntarioSeoPageCache::get($key);
+        $cacheStatus = 'HIT-EARLY';
         if ($cached === null) {
-            return null;
+            $cached = \App\Support\OntarioSeoPageCache::getStale($key);
+            if ($cached === null) {
+                return null;
+            }
+            $cacheStatus = 'STALE-EARLY';
+            \App\Support\OntarioSeoPageCache::queueRefresh($request, $matches[1]);
         }
 
         $response = response($cached, 200, [
             'Content-Type' => 'text/html; charset=UTF-8',
             'Content-Length' => (string) strlen($cached),
-            'X-Serik-Ontario-Cache' => 'HIT-EARLY',
+            'X-Serik-Ontario-Cache' => $cacheStatus,
             'Connection' => 'close',
         ]);
         \App\Support\SerikHtmlCacheHeaders::apply($response, $request);

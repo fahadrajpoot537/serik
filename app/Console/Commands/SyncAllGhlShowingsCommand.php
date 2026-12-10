@@ -130,6 +130,10 @@ class SyncAllGhlShowingsCommand extends Command
 
             try {
                 $task = $pending->enqueue('', $mls, null, [], $recordId);
+                if ($task->status === \App\Models\GhlMlsSyncTask::STATUS_UNRESOLVED) {
+                    $skip++;
+                    continue;
+                }
                 // Force remap so newly resolved commission / listing_status / type write.
                 if ($missingCommission || $missingListingStatus || $missingType || $task->sync_hash) {
                     $task->sync_hash = null;

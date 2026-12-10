@@ -6902,7 +6902,7 @@ class PropertyController extends BaseController
             // stale Meili hits cannot leak Sold pins onto Active map (and vice versa).
             $meiliAuth = (auth('account')->check() || auth()->check()) ? '1' : '0';
             // v15: For Lease + closed coerces MlsStatus to Leased* only.
-            $meiliCacheKey = 'map_meili_v16_' . md5(implode('|', [
+            $meiliCacheKey = 'map_meili_v17_' . md5(implode('|', [
                 round($south, 4), round($north, 4), round($west, 4), round($east, 4),
                 $this->mapFilterSignature($request),
                 'a=' . $meiliAuth,
@@ -6930,7 +6930,7 @@ class PropertyController extends BaseController
         }
 
         // v30: For Lease + closed coerces MlsStatus to Leased* only.
-        $cacheKey = 'map_v31_' . md5(implode('|', [
+        $cacheKey = 'map_v32_' . md5(implode('|', [
             round($south, 4), round($north, 4), round($west, 4), round($east, 4),
             $this->mapFilterSignature($request),
         ]));
@@ -7206,12 +7206,7 @@ class PropertyController extends BaseController
             // When Meilisearch is down this MySQL path is the only option —
             // keep limits tighter so the map stays responsive (~2-4s max)
             // instead of serializing 6–8k features for 10+ seconds.
-            $limit = match (true) {
-                $zoom <= 8 => 800,
-                $zoom <= 10 => 1500,
-                $zoom <= 12 => 2500,
-                default => 4000,
-            };
+            $limit = \App\Support\MapFeaturePayload::limitForZoom($zoom);
 
             $properties = $query
                 ->limit($limit)
@@ -7240,8 +7235,8 @@ class PropertyController extends BaseController
                             'geometry' => [
                                 'type' => 'Point',
                                 'coordinates' => [
-                                    (float) $property->longitude,
-                                    (float) $property->latitude,
+                                    \App\Support\MapFeaturePayload::roundCoord((float) $property->longitude),
+                                    \App\Support\MapFeaturePayload::roundCoord((float) $property->latitude),
                                 ],
                             ],
                             'properties' => [
@@ -7250,8 +7245,6 @@ class PropertyController extends BaseController
                                 'external_id' => '',
                                 'transaction' => $property->MlsStatus,
                                 'mls_status' => $property->MlsStatus,
-                                'latitude' => (float) $property->latitude,
-                                'longitude' => (float) $property->longitude,
                                 'image' => 'https://serik.ca/storage/avatars/1.jpg',
                                 'price' => 0,
                                 'ClosePrice' => null,
@@ -7273,9 +7266,9 @@ class PropertyController extends BaseController
                         'geometry' => [
                             'type' => 'Point',
                             'coordinates' => [
-                                (float) $property->longitude,
-                                (float) $property->latitude
-                            ]
+                                \App\Support\MapFeaturePayload::roundCoord((float) $property->longitude),
+                                \App\Support\MapFeaturePayload::roundCoord((float) $property->latitude),
+                            ],
                         ],
                         'properties' => [
                             'id' => $property->id,
@@ -7285,12 +7278,6 @@ class PropertyController extends BaseController
                                 ? ($property->TransactionType === 'For Lease' ? 'For Lease' : 'For Sale')
                                 : $property->MlsStatus,
                             'mls_status' => $property->MlsStatus,
-                            'latitude' => (float) $property->latitude,
-                            'longitude' => (float) $property->longitude,
-                            'image' => \App\Support\SerikMediaUrl::mapListingCover(
-                                (string) $property->external_id,
-                                (string) ($property->image_val ?: '')
-                            ),
                             'price' => $property->price,
                             'ClosePrice' => $property->ClosePrice,
                             'bedrooms' => $property->number_bedroom,
@@ -7380,15 +7367,9 @@ class PropertyController extends BaseController
         $community = TrebPropertyHelper::formatRegionLabel(trim((string) $request->input('community', '')));
 
         $zoom = (int) $request->input('zoom', 10);
-        $limit = match (true) {
-            // Cold Meili responses dominate map latency. Client-side clustering
-            // already coalesces overlapping pins, so over-fetching 6–8k features
-            // adds JSON/gzip cost without visible benefit at city/metro zooms.
-            $zoom <= 8 => 1200,
-            $zoom <= 10 => 2500,
-            $zoom <= 12 => 4000,
-            default => 5500,
-        };
+        // Client-side clustering coalesces overlapping pins. The previous caps
+        // (1200/2500/4000/5500) produced about a 2 MB JSON body.
+        $limit = \App\Support\MapFeaturePayload::limitForZoom($zoom);
 
         // Status filter parity with the MySQL path:
         //  - explicit active statuses => restrict to exactly those MlsStatus values
@@ -7510,20 +7491,20 @@ class PropertyController extends BaseController
                 'type' => 'Feature',
                 'geometry' => [
                     'type' => 'Point',
-                    'coordinates' => [(float) $h['_geo']['lng'], (float) $h['_geo']['lat']],
+                    'coordinates' => [
+                        \App\Support\MapFeaturePayload::roundCoord((float) $h['_geo']['lng']),
+                        \App\Support\MapFeaturePayload::roundCoord((float) $h['_geo']['lat']),
+                    ],
                 ],
                 'properties' => [
                     'id' => $h['id'],
                     'name' => $name,
                     'external_id' => $h['external_id'] ?? '',
-                    'latitude' => (float) $h['_geo']['lat'],
-                    'longitude' => (float) $h['_geo']['lng'],
                     'transaction' => $mls === 'New'
                         ? (($h['transaction_type'] ?? '') === 'For Lease' ? 'For Lease' : 'For Sale')
                         : $mls,
                     'mls_status' => $mls,
                     'status_date' => \App\Support\MlsStatus::publicDateString($mls, $h['expire_date'] ?? null),
-                    'image' => '',
                     'price' => $h['price'] ?? 0,
                     'ClosePrice' => $h['close_price'] ?? null,
                     'bedrooms' => $h['number_bedroom'] ?? null,
@@ -7610,9 +7591,10 @@ class PropertyController extends BaseController
 
                     $lat = (float) $row->latitude;
                     $lng = (float) $row->longitude;
-                    $feature['geometry']['coordinates'] = [$lng, $lat];
-                    $feature['properties']['latitude'] = $lat;
-                    $feature['properties']['longitude'] = $lng;
+                    $feature['geometry']['coordinates'] = [
+                        \App\Support\MapFeaturePayload::roundCoord($lng),
+                        \App\Support\MapFeaturePayload::roundCoord($lat),
+                    ];
                     $below = (int) ($row->BedroomsBelowGrade ?? 0);
                     $feature['properties']['bedrooms_below'] = $below > 0 ? $below : null;
                     if (! empty($row->broker)) {
@@ -7651,8 +7633,6 @@ class PropertyController extends BaseController
                             'external_id' => '',
                             'transaction' => $dbMls,
                             'mls_status' => $dbMls,
-                            'latitude' => $lat,
-                            'longitude' => $lng,
                             'image' => 'https://serik.ca/storage/avatars/1.jpg',
                             'price' => 0,
                             'ClosePrice' => $closePrice,
@@ -7682,6 +7662,12 @@ class PropertyController extends BaseController
                     $synced[] = $feature;
                 }
                 $features = $synced;
+            }
+        }
+
+        foreach ($features as $index => $feature) {
+            if (isset($feature['properties']) && is_array($feature['properties'])) {
+                $features[$index]['properties'] = \App\Support\MapFeaturePayload::slim($feature['properties']);
             }
         }
 
