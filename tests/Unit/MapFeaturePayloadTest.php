@@ -7,11 +7,32 @@ use PHPUnit\Framework\TestCase;
 
 class MapFeaturePayloadTest extends TestCase
 {
-    public function test_zoom_10_cap_is_smaller_than_the_previous_2500(): void
+    protected function tearDown(): void
     {
-        $this->assertSame(1200, MapFeaturePayload::limitForZoom(10));
-        $this->assertSame(800, MapFeaturePayload::limitForZoom(8));
-        $this->assertLessThan(2500, MapFeaturePayload::limitForZoom(10));
+        putenv('SERIK_MAP_FEATURE_CAP');
+        parent::tearDown();
+    }
+
+    public function test_default_cap_is_2500_at_city_zoom_and_above(): void
+    {
+        putenv('SERIK_MAP_FEATURE_CAP');
+
+        $this->assertSame(2500, MapFeaturePayload::configuredCap());
+        $this->assertSame(1200, MapFeaturePayload::limitForZoom(8));
+        $this->assertSame(2500, MapFeaturePayload::limitForZoom(10));
+        $this->assertSame(2500, MapFeaturePayload::limitForZoom(12));
+        $this->assertSame(2500, MapFeaturePayload::limitForZoom(14));
+    }
+
+    public function test_cap_is_read_from_the_environment(): void
+    {
+        putenv('SERIK_MAP_FEATURE_CAP=4000');
+
+        $this->assertSame(4000, MapFeaturePayload::configuredCap());
+        $this->assertSame(1200, MapFeaturePayload::limitForZoom(8));
+        $this->assertSame(2500, MapFeaturePayload::limitForZoom(10));
+        $this->assertSame(4000, MapFeaturePayload::limitForZoom(12));
+        $this->assertSame(4000, MapFeaturePayload::limitForZoom(16));
     }
 
     public function test_slim_drops_duplicate_coordinates_and_empty_image(): void

@@ -34,6 +34,44 @@ class HotPathCacheAndGhlTest extends TestCase
         parent::tearDown();
     }
 
+    public function test_district_sql_uses_json_until_the_lookup_columns_exist(): void
+    {
+        require_once base_path('platform/plugins/real-estate/src/Services/PropertySearchService.php');
+
+        Schema::dropIfExists('meta_boxes');
+        Schema::create('meta_boxes', function ($table): void {
+            $table->id();
+            $table->string('meta_key')->nullable();
+            $table->text('meta_value')->nullable();
+            $table->unsignedBigInteger('reference_id')->nullable();
+            $table->string('reference_type')->nullable();
+        });
+
+        config(['scout.driver' => 'collection']);
+
+        $service = new \Botble\RealEstate\Services\PropertySearchService();
+        $service->forgetAmpLookupColumns();
+
+        $this->assertFalse($service->hasAmpLookupColumns());
+        $this->assertNull($service->countIndexedDistrictListings('Etobicoke'));
+        $this->assertFalse($service->districtMeiliIsCurrent('Etobicoke'));
+
+        $sql = $service->districtCityMatchSql(['Toronto W01', 'Toronto W10']);
+        $this->assertStringContainsString('JSON_EXTRACT', $sql);
+        $this->assertStringNotContainsString('amp_city', $sql);
+
+        Schema::table('meta_boxes', function ($table): void {
+            $table->string('amp_city')->nullable();
+            $table->string('amp_region')->nullable();
+        });
+        $service->forgetAmpLookupColumns();
+
+        $this->assertTrue($service->hasAmpLookupColumns());
+        $indexed = $service->districtCityMatchSql(['Toronto W01']);
+        $this->assertStringContainsString('amp_city', $indexed);
+        $this->assertStringNotContainsString('JSON_EXTRACT', $indexed);
+    }
+
     public function test_district_meili_filter_is_a_city_in_list(): void
     {
         require_once base_path('platform/plugins/real-estate/src/Services/PropertySearchService.php');

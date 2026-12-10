@@ -2,6 +2,7 @@
 
 namespace Botble\RealEstate\Services;
 
+use App\Support\DistrictMeiliCount;
 use App\Support\SerikCache;
 use Botble\RealEstate\Models\Property;
 use Illuminate\Database\Query\Builder;
@@ -18,6 +19,10 @@ use Throwable;
 class PropertySearchService
 {
     private ?Client $client = null;
+
+    private ?bool $ampLookupReady = null;
+
+    private float $ampLookupCheckedAt = 0;
 
     public function driverIsMeilisearch(): bool
     {
@@ -461,19 +466,33 @@ class PropertySearchService
      */
     public function hasAmpLookupColumns(): bool
     {
-        static $ready = null;
-        if ($ready !== null) {
-            return $ready;
+        if ($this->ampLookupReady === true) {
+            return true;
+        }
+
+        // A missing column is rechecked so a deploy-before-migrate process
+        // picks the columns up after migrate without a SQL error. A positive
+        // answer stays for this process; recycle the app pool after rollback.
+        if ($this->ampLookupReady === false && (microtime(true) - $this->ampLookupCheckedAt) < 30) {
+            return false;
         }
 
         try {
-            $ready = \Illuminate\Support\Facades\Schema::hasColumn('meta_boxes', 'amp_city')
+            $this->ampLookupReady = \Illuminate\Support\Facades\Schema::hasColumn('meta_boxes', 'amp_city')
                 && \Illuminate\Support\Facades\Schema::hasColumn('meta_boxes', 'amp_region');
         } catch (Throwable) {
-            $ready = false;
+            $this->ampLookupReady = false;
         }
 
-        return $ready;
+        $this->ampLookupCheckedAt = microtime(true);
+
+        return (bool) $this->ampLookupReady;
+    }
+
+    public function forgetAmpLookupColumns(): void
+    {
+        $this->ampLookupReady = null;
+        $this->ampLookupCheckedAt = 0;
     }
 
     /**
@@ -561,31 +580,203 @@ class PropertySearchService
             $districts = array_values(array_unique(array_map('strval', $districts)));
             $limit = max(1, min($limit, 8000));
 
-            $query = DB::table('meta_boxes as mb')
-                ->where('mb.meta_key', 'amp_snapshot')
-                ->where('mb.reference_type', Property::class);
+            try {
+                return $this->pluckDistrictCityIds($districts, $limit);
+            } catch (Throwable $e) {
+                if (! $this->isMissingAmpColumnError($e)) {
+                    throw $e;
+                }
 
-            if ($this->hasAmpLookupColumns()) {
-                $query->whereIn('mb.amp_city', $districts);
-            } else {
-                $placeholders = implode(',', array_fill(0, count($districts), '?'));
-                $query->whereRaw(
-                    'JSON_UNQUOTE(JSON_EXTRACT(mb.meta_value, "$.City")) IN (' . $placeholders . ')',
-                    $districts
-                );
+                $this->forgetAmpLookupColumns();
+
+                return $this->pluckDistrictCityIds($districts, $limit);
+            }
+        });
+    }
+
+    /**
+     * Meili is the Etobicoke browse path only while its total stays near MySQL.
+     * Down, or behind the configured ratio, returns false so the caller uses SQL.
+     * Before the generated columns exist there is no cheap MySQL count, so a
+     * live Meili index is still used and a down index falls through to SQL.
+     *
+     * @param  array<string, mixed>  $opts
+     */
+    public function districtMeiliIsCurrent(string $city, array $opts = []): bool
+    {
+        if (! $this->isAvailable() || ! $this->hasTrebDistrictMapping($city)) {
+            return false;
+        }
+
+        $mysql = $this->countIndexedDistrictListings($city, $opts);
+        if ($mysql === null) {
+            return true;
+        }
+
+        $opts['cities'] = $this->trebDistrictCodes($city);
+        unset($opts['city']);
+
+        return DistrictMeiliCount::agrees($this->searchEstimatedTotal('', $opts), $mysql);
+    }
+
+    /**
+     * Indexed district count. Null when the generated columns are absent or
+     * the compare itself fails, so the caller does not JSON-scan just to compare.
+     *
+     * @param  array<string, mixed>  $opts
+     */
+    public function countIndexedDistrictListings(string $city, array $opts = []): ?int
+    {
+        if (! $this->hasAmpLookupColumns()) {
+            return null;
+        }
+
+        $districts = $this->trebDistrictCodes($city);
+        if ($districts === []) {
+            return null;
+        }
+
+        $cacheKey = 'serik_district_mysql_count_v1:' . md5(mb_strtolower($city) . '|' . json_encode($opts));
+        $cached = SerikCache::get($cacheKey);
+        if ($cached !== null) {
+            return (int) $cached;
+        }
+
+        try {
+            $this->applyCompareTimeout();
+            $query = DB::table('meta_boxes as mb')
+                ->join('re_properties as p', 'p.id', '=', 'mb.reference_id')
+                ->where('mb.meta_key', 'amp_snapshot')
+                ->where('mb.reference_type', Property::class)
+                ->whereIn('mb.amp_city', $districts);
+
+            $excluded = array_values(array_unique(TrebPropertyHelper::excludedCommercialSubTypes()));
+            if ($excluded !== []) {
+                $query->where(function ($inner) use ($excluded): void {
+                    $inner->whereNull('p.PropertySubType')
+                        ->orWhereNotIn('p.PropertySubType', $excluded);
+                });
             }
 
-            $ids = $query
-                ->orderByDesc('mb.reference_id')
-                ->limit($limit)
-                ->pluck('mb.reference_id')
-                ->map(static fn ($id) => (int) $id)
-                ->unique()
-                ->values()
-                ->all();
+            if (! empty($opts['statuses']) && is_array($opts['statuses'])) {
+                $query->whereIn('p.MlsStatus', $opts['statuses']);
+            } elseif (($opts['status'] ?? '') === 'Sold') {
+                $query->where('p.MlsStatus', 'Sold');
+            }
 
-            return $ids;
-        });
+            if (! empty($opts['transactions']) && is_array($opts['transactions'])) {
+                $query->whereIn('p.TransactionType', $opts['transactions']);
+            } elseif (! empty($opts['transaction'])) {
+                $query->where('p.TransactionType', $opts['transaction']);
+            }
+
+            if (! empty($opts['subtypes']) && is_array($opts['subtypes'])) {
+                $query->whereIn('p.PropertySubType', $opts['subtypes']);
+            }
+
+            $count = (int) $query->count();
+        } catch (Throwable $e) {
+            if ($this->isMissingAmpColumnError($e)) {
+                $this->forgetAmpLookupColumns();
+            }
+
+            return null;
+        } finally {
+            $this->clearCompareTimeout();
+        }
+
+        SerikCache::put($cacheKey, $count, 120);
+
+        return $count;
+    }
+
+    /**
+     * SQL for the district match, without running it. Tests use this to prove
+     * a missing column does not reference amp_city.
+     *
+     * @param  list<string>  $districts
+     */
+    public function districtCityMatchSql(array $districts): string
+    {
+        $query = DB::table('meta_boxes as mb')
+            ->where('mb.meta_key', 'amp_snapshot')
+            ->where('mb.reference_type', Property::class);
+        $this->applyDistrictCityMatch($query, $districts);
+
+        return $query->toSql();
+    }
+
+    /**
+     * @param  list<string>  $districts
+     * @return int[]
+     */
+    private function pluckDistrictCityIds(array $districts, int $limit): array
+    {
+        $query = DB::table('meta_boxes as mb')
+            ->where('mb.meta_key', 'amp_snapshot')
+            ->where('mb.reference_type', Property::class);
+        $this->applyDistrictCityMatch($query, $districts);
+
+        return $query
+            ->orderByDesc('mb.reference_id')
+            ->limit($limit)
+            ->pluck('mb.reference_id')
+            ->map(static fn ($id) => (int) $id)
+            ->unique()
+            ->values()
+            ->all();
+    }
+
+    /**
+     * @param  \Illuminate\Database\Query\Builder  $query
+     * @param  list<string>  $districts
+     */
+    private function applyDistrictCityMatch($query, array $districts): void
+    {
+        if ($this->hasAmpLookupColumns()) {
+            $query->whereIn('mb.amp_city', $districts);
+
+            return;
+        }
+
+        $placeholders = implode(',', array_fill(0, count($districts), '?'));
+        $query->whereRaw(
+            'JSON_UNQUOTE(JSON_EXTRACT(mb.meta_value, "$.City")) IN (' . $placeholders . ')',
+            $districts
+        );
+    }
+
+    private function isMissingAmpColumnError(Throwable $e): bool
+    {
+        $message = $e->getMessage();
+
+        return str_contains($message, 'amp_city') || str_contains($message, 'amp_region');
+    }
+
+    private function applyCompareTimeout(): void
+    {
+        foreach ([
+            'SET SESSION MAX_EXECUTION_TIME = 5000',
+            'SET SESSION max_statement_time = 5',
+        ] as $sql) {
+            try {
+                DB::statement($sql);
+            } catch (Throwable) {
+            }
+        }
+    }
+
+    private function clearCompareTimeout(): void
+    {
+        foreach ([
+            'SET SESSION MAX_EXECUTION_TIME = 0',
+            'SET SESSION max_statement_time = 0',
+        ] as $sql) {
+            try {
+                DB::statement($sql);
+            } catch (Throwable) {
+            }
+        }
     }
 
     /**
@@ -845,19 +1036,7 @@ class PropertySearchService
         return SerikCache::remember('serik_community_index_v7', 21600, function () {
             // One sample coordinate per community. Averaging every listing joins
             // the whole properties table and was ~12s even after the JSON columns.
-            $rows = $this->hasAmpLookupColumns()
-                ? $this->communityIndexFromLookupColumns()
-                : $this->communityRegionQuery()
-                    ->select([
-                        DB::raw('JSON_UNQUOTE(JSON_EXTRACT(mb.meta_value, "$.CityRegion")) as raw_region'),
-                        DB::raw('JSON_UNQUOTE(JSON_EXTRACT(mb.meta_value, "$.City")) as raw_city'),
-                        DB::raw('AVG(CASE WHEN p.latitude != 0 AND p.longitude != 0 THEN p.latitude END) as avg_lat'),
-                        DB::raw('AVG(CASE WHEN p.latitude != 0 AND p.longitude != 0 THEN p.longitude END) as avg_lng'),
-                        DB::raw('COUNT(*) as cnt'),
-                    ])
-                    ->groupBy('raw_region', 'raw_city')
-                    ->orderByDesc('cnt')
-                    ->get();
+            $rows = $this->communityIndexRows();
 
             $index = [];
 
@@ -989,6 +1168,40 @@ class PropertySearchService
     /**
      * @return list<object>
      */
+    private function communityIndexRows(): iterable
+    {
+        try {
+            if ($this->hasAmpLookupColumns()) {
+                return $this->communityIndexFromLookupColumns();
+            }
+
+            return $this->communityIndexFromJson();
+        } catch (Throwable $e) {
+            if (! $this->isMissingAmpColumnError($e)) {
+                throw $e;
+            }
+
+            $this->forgetAmpLookupColumns();
+
+            return $this->communityIndexFromJson();
+        }
+    }
+
+    private function communityIndexFromJson()
+    {
+        return $this->communityRegionQuery()
+            ->select([
+                DB::raw('JSON_UNQUOTE(JSON_EXTRACT(mb.meta_value, "$.CityRegion")) as raw_region'),
+                DB::raw('JSON_UNQUOTE(JSON_EXTRACT(mb.meta_value, "$.City")) as raw_city'),
+                DB::raw('AVG(CASE WHEN p.latitude != 0 AND p.longitude != 0 THEN p.latitude END) as avg_lat'),
+                DB::raw('AVG(CASE WHEN p.latitude != 0 AND p.longitude != 0 THEN p.longitude END) as avg_lng'),
+                DB::raw('COUNT(*) as cnt'),
+            ])
+            ->groupBy('raw_region', 'raw_city')
+            ->orderByDesc('cnt')
+            ->get();
+    }
+
     private function communityIndexFromLookupColumns(): array
     {
         $groups = DB::select(

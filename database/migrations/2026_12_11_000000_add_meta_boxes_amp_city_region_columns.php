@@ -1,14 +1,34 @@
 <?php
 
 use Illuminate\Database\Migrations\Migration;
-use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 /**
  * Indexed copies of amp_snapshot City and CityRegion.
- * JSON_EXTRACT on this column was a full scan (Ontario district pages and
- * community-index). Rollback: php artisan migrate:rollback --step=1
+ *
+ * MySQL 8.0 (live): VIRTUAL generated columns do not rebuild the table.
+ * The secondary indexes are created with ALGORITHM=INPLACE, LOCK=NONE so
+ * inserts and updates continue during the index build. JSON_VALID skips
+ * invalid JSON instead of failing the ALTER. LEFT() keeps a long City
+ * inside the VARCHAR.
+ *
+ * MariaDB (local XAMPP only): PERSISTENT columns. That path rewrites the
+ * table. Do not use it as the live timing.
+ *
+ * Measured on MySQL 8.0.40, not on live: 637,999 rows of 3,606-byte JSON
+ * (one snapshot per local property; live meta_boxes count was not available),
+ * innodb_buffer_pool_size 512M.
+ *   VIRTUAL columns: 3.8s then 0.1s
+ *   two INPLACE indexes: 151s then 229s (about 6.4 minutes total)
+ *   concurrent inserts during the index build: max 0.83s, none waited 1s
+ *   invalid JSON stored NULL; a 200-char City was trimmed to 80
+ *   rollback (drop indexes and columns): 0.3s
+ * Scale roughly with snapshot row count. A larger live buffer pool can be faster.
+ *
+ * Rollback: php artisan migrate:rollback --step=1
+ * That drops the two indexes, then the two generated columns, online on MySQL 8.
+ * Recycle the IIS app pool after migrate and after rollback.
  */
 return new class extends Migration
 {
@@ -18,32 +38,17 @@ return new class extends Migration
             return;
         }
 
-        $stored = $this->storedKeyword();
+        $this->addGeneratedColumn('amp_city', '$.City', 80);
+        $this->addGeneratedColumn('amp_region', '$.CityRegion', 120);
 
-        if (! Schema::hasColumn('meta_boxes', 'amp_city')) {
-            DB::statement(
-                'ALTER TABLE meta_boxes ADD COLUMN amp_city VARCHAR(80) GENERATED ALWAYS AS ('
-                . "CASE WHEN meta_key = 'amp_snapshot' THEN JSON_UNQUOTE(JSON_EXTRACT(meta_value, '$.City')) ELSE NULL END"
-                . ') ' . $stored
-            );
-        }
-
-        if (! Schema::hasColumn('meta_boxes', 'amp_region')) {
-            DB::statement(
-                'ALTER TABLE meta_boxes ADD COLUMN amp_region VARCHAR(120) GENERATED ALWAYS AS ('
-                . "CASE WHEN meta_key = 'amp_snapshot' THEN JSON_UNQUOTE(JSON_EXTRACT(meta_value, '$.CityRegion')) ELSE NULL END"
-                . ') ' . $stored
-            );
-        }
-
-        Schema::table('meta_boxes', function (Blueprint $table): void {
-            if (! $this->indexExists('mb_amp_city_ref_idx')) {
-                $table->index(['meta_key', 'reference_type', 'amp_city', 'reference_id'], 'mb_amp_city_ref_idx');
-            }
-            if (! $this->indexExists('mb_amp_region_city_idx')) {
-                $table->index(['meta_key', 'reference_type', 'amp_region', 'amp_city', 'reference_id'], 'mb_amp_region_city_idx');
-            }
-        });
+        $this->addOnlineIndex(
+            'mb_amp_city_ref_idx',
+            '`meta_key`, `reference_type`, `amp_city`, `reference_id`'
+        );
+        $this->addOnlineIndex(
+            'mb_amp_region_city_idx',
+            '`meta_key`, `reference_type`, `amp_region`, `amp_city`, `reference_id`'
+        );
     }
 
     public function down(): void
@@ -52,32 +57,78 @@ return new class extends Migration
             return;
         }
 
-        Schema::table('meta_boxes', function (Blueprint $table): void {
-            if ($this->indexExists('mb_amp_city_ref_idx')) {
-                $table->dropIndex('mb_amp_city_ref_idx');
-            }
-            if ($this->indexExists('mb_amp_region_city_idx')) {
-                $table->dropIndex('mb_amp_region_city_idx');
-            }
-        });
-
-        if (Schema::hasColumn('meta_boxes', 'amp_region')) {
-            Schema::table('meta_boxes', function (Blueprint $table): void {
-                $table->dropColumn('amp_region');
-            });
-        }
-        if (Schema::hasColumn('meta_boxes', 'amp_city')) {
-            Schema::table('meta_boxes', function (Blueprint $table): void {
-                $table->dropColumn('amp_city');
-            });
-        }
+        $this->dropOnlineIndex('mb_amp_region_city_idx');
+        $this->dropOnlineIndex('mb_amp_city_ref_idx');
+        $this->dropOnlineColumn('amp_region');
+        $this->dropOnlineColumn('amp_city');
     }
 
-    private function storedKeyword(): string
+    private function addGeneratedColumn(string $column, string $path, int $length): void
     {
-        $version = (string) Schema::getConnection()->getPdo()->getAttribute(\PDO::ATTR_SERVER_VERSION);
+        if (Schema::hasColumn('meta_boxes', $column)) {
+            return;
+        }
 
-        return str_contains(strtolower($version), 'mariadb') ? 'PERSISTENT' : 'STORED';
+        $expr = $this->generatedExpression($path, $length);
+        if ($this->isMariaDb()) {
+            DB::statement(
+                "ALTER TABLE meta_boxes ADD COLUMN {$column} VARCHAR({$length}) "
+                . "GENERATED ALWAYS AS ({$expr}) PERSISTENT"
+            );
+
+            return;
+        }
+
+        DB::statement(
+            "ALTER TABLE meta_boxes ADD COLUMN {$column} VARCHAR({$length}) "
+            . "GENERATED ALWAYS AS ({$expr}) VIRTUAL, ALGORITHM=INPLACE, LOCK=NONE"
+        );
+    }
+
+    private function addOnlineIndex(string $name, string $columns): void
+    {
+        if ($this->indexExists($name)) {
+            return;
+        }
+
+        $online = $this->isMariaDb() ? '' : ', ALGORITHM=INPLACE, LOCK=NONE';
+        DB::statement("ALTER TABLE meta_boxes ADD INDEX {$name} ({$columns}){$online}");
+    }
+
+    private function dropOnlineIndex(string $name): void
+    {
+        if (! $this->indexExists($name)) {
+            return;
+        }
+
+        $online = $this->isMariaDb() ? '' : ', ALGORITHM=INPLACE, LOCK=NONE';
+        DB::statement("ALTER TABLE meta_boxes DROP INDEX {$name}{$online}");
+    }
+
+    private function dropOnlineColumn(string $column): void
+    {
+        if (! Schema::hasColumn('meta_boxes', $column)) {
+            return;
+        }
+
+        $online = $this->isMariaDb() ? '' : ', ALGORITHM=INPLACE, LOCK=NONE';
+        DB::statement("ALTER TABLE meta_boxes DROP COLUMN {$column}{$online}");
+    }
+
+    private function generatedExpression(string $path, int $length): string
+    {
+        $path = str_replace("'", '', $path);
+
+        return "CASE WHEN JSON_VALID(meta_value) AND meta_key = 'amp_snapshot' "
+            . "THEN LEFT(JSON_UNQUOTE(JSON_EXTRACT(meta_value, '" . $path . "')), " . $length . ') '
+            . 'ELSE NULL END';
+    }
+
+    private function isMariaDb(): bool
+    {
+        $version = strtolower((string) Schema::getConnection()->getPdo()->getAttribute(\PDO::ATTR_SERVER_VERSION));
+
+        return str_contains($version, 'mariadb');
     }
 
     private function indexExists(string $name): bool

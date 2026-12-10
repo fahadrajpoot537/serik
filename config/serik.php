@@ -275,6 +275,19 @@ return [
     'ontario_serve_stale' => filter_var(env('SERIK_ONTARIO_SERVE_STALE', true), FILTER_VALIDATE_BOOLEAN),
 
     /*
+    | Maximum pins in /api/v1/map-properties at any zoom. Default 2500.
+    | Rollback / raise: SERIK_MAP_FEATURE_CAP
+    */
+    'map_feature_cap' => (int) env('SERIK_MAP_FEATURE_CAP', 2500),
+
+    /*
+    | Etobicoke uses Meili only while its total is at least this fraction of
+    | the MySQL district count. Below that, or when Meili is down, SQL is used.
+    | Default 0.5. Raise toward 1 to require a closer match.
+    */
+    'district_meili_min_ratio' => (float) env('SERIK_DISTRICT_MEILI_MIN_RATIO', 0.5),
+
+    /*
     |--------------------------------------------------------------------------
     | Response / payload cache TTLs (seconds)
     |--------------------------------------------------------------------------

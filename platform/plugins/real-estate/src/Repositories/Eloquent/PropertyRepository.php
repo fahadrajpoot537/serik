@@ -23,6 +23,9 @@ use Illuminate\Support\Facades\DB;
 
 class PropertyRepository extends RepositoriesAbstract implements PropertyInterface
 {
+    /** @var array<string, bool> */
+    private array $districtMeiliCurrent = [];
+
     public function getRelatedProperties(int $propertyId, int $limit = 4, array $with = [], array $extra = []): Collection|LengthAwarePaginatorContract
     {
         $limit = $limit > 1 ? $limit : 4;
@@ -452,10 +455,13 @@ class PropertyRepository extends RepositoriesAbstract implements PropertyInterfa
             $pagedBrowse = $isBrowseListing && (($params['paginate']['type'] ?? '') === 'simplePaginate');
             $isDistrictCity = $search->hasTrebDistrictMapping($locationSearch);
 
-            if ($pagedBrowse && $isDistrictCity && $search->isAvailable() && ! $wantSold) {
-                // Etobicoke and the other former cities are Meili `city` values
-                // like "Toronto W01", not "Etobicoke". browseMeiliIds filters
-                // that list. Do not JSON-scan amp_snapshot or whereIn 8000 ids.
+            if ($pagedBrowse && $isDistrictCity && ! $wantSold && $this->districtBrowseUsesMeili($locationSearch, $filters)) {
+                // Meili `city` is "Toronto W01", not "Etobicoke", and its total
+                // is close to MySQL. Skip the district whereIn.
+            } elseif ($pagedBrowse && $isDistrictCity && ! $wantSold) {
+                // Meili is down or behind. Indexed amp_city when the columns
+                // exist; the old JSON match only before that migration.
+                $search->constrainQueryToCity($this->model, $locationSearch, $meiliCityLimit, true, $cityOpts);
             } elseif ($pagedBrowse && $locationSearch !== '' && ! $isDistrictCity) {
                 // Listing pages hydrate 12 Meili IDs in browsePageIdsViaMeili.
                 // Skip 800–8000 city whereIn (and JSON district scans) on TTFB.
@@ -776,6 +782,9 @@ class PropertyRepository extends RepositoriesAbstract implements PropertyInterfa
         $location = trim((string) ($filters['location'] ?? ''));
         $locationCity = $location !== '' ? trim(explode(',', $location)[0]) : '';
         if ($locationCity !== '' && $this->locationUsesTrebDistricts($filters)) {
+            if (! $this->districtBrowseUsesMeili($locationCity, $filters)) {
+                return null;
+            }
             $codes = app(\Botble\RealEstate\Services\PropertySearchService::class)
                 ->trebDistrictCodes($locationCity);
             if ($codes !== []) {
@@ -912,9 +921,13 @@ class PropertyRepository extends RepositoriesAbstract implements PropertyInterfa
             }
         } else {
             // District cities (Etobicoke → Toronto W01…). Meili city IN (...) is
-            // the total. SQL COUNT only after the indexed district id constraint
-            // is already on $query (Meili down).
-            $meiliTotal = $this->estimateBrowseTotalViaMeili($filters);
+            // the total only while it matches MySQL. Otherwise SQL COUNT on the
+            // district constraint (Meili down or behind).
+            $districtLocation = trim((string) ($filters['location'] ?? ''));
+            $districtCity = $districtLocation !== '' ? trim(explode(',', $districtLocation)[0]) : '';
+            $meiliTotal = $this->districtBrowseUsesMeili($districtCity, $filters)
+                ? $this->estimateBrowseTotalViaMeili($filters)
+                : null;
             if ($meiliTotal !== null) {
                 Cache::put($cacheKey, $meiliTotal, $ttl);
                 Cache::put($cacheKey . ':last', $meiliTotal, 86400);
@@ -1310,6 +1323,94 @@ class PropertyRepository extends RepositoriesAbstract implements PropertyInterfa
         }
 
         return $query;
+    }
+
+    /**
+     * True when Meili should serve this former-city browse. False when Meili
+     * is down or its total is below the MySQL district count.
+     *
+     * @param  array<string, mixed>  $filters
+     */
+    protected function districtBrowseUsesMeili(string $city, array $filters): bool
+    {
+        $city = trim($city);
+        if ($city === '') {
+            return false;
+        }
+
+        $opts = $this->districtCompareOpts($filters);
+        $memo = md5(mb_strtolower($city) . '|' . json_encode($opts));
+        if (array_key_exists($memo, $this->districtMeiliCurrent)) {
+            return $this->districtMeiliCurrent[$memo];
+        }
+
+        $cacheKey = 'serik_district_meili_ok_v1:' . $memo;
+        $cached = Cache::get($cacheKey);
+        if ($cached !== null) {
+            return $this->districtMeiliCurrent[$memo] = (bool) $cached;
+        }
+
+        $ok = app(\Botble\RealEstate\Services\PropertySearchService::class)
+            ->districtMeiliIsCurrent($city, $opts);
+        Cache::put($cacheKey, $ok ? 1 : 0, 60);
+
+        return $this->districtMeiliCurrent[$memo] = $ok;
+    }
+
+    /**
+     * Same status, type, and subtype filters the Meili browse uses, so the
+     * MySQL count is comparable to estimatedTotalHits.
+     *
+     * @param  array<string, mixed>  $filters
+     * @return array<string, mixed>
+     */
+    protected function districtCompareOpts(array $filters): array
+    {
+        $wantSold = ($filters['status'] ?? '') === 'sold';
+        $opts = ['residential_only' => true];
+
+        if ($wantSold) {
+            $opts['status'] = 'Sold';
+        } else {
+            $opts['statuses'] = [
+                'New',
+                'Active',
+                'Ext',
+                'Extension',
+                'Price Change',
+                'Active Under Contract',
+            ];
+        }
+
+        $type = (string) ($filters['type'] ?? '');
+        if (! $wantSold) {
+            if (in_array($type, [PropertyTypeEnum::RENT, 'rent', 'lease'], true)) {
+                $opts['transactions'] = ['For Lease', 'For Sub-Lease'];
+            } elseif ($type === PropertyTypeEnum::SALE || $type === 'sale') {
+                $opts['transaction'] = 'For Sale';
+            }
+        }
+
+        $subtypeMap = [
+            'house' => ['Detached', 'Semi-Detached', 'Link', 'Rural Residential', 'Farm'],
+            'condo' => ['Condo Apartment', 'Condo Townhouse', 'Detached Condo', 'Leasehold Condo', 'Common Element Condo', 'Co-Ownership Apartment'],
+            'townhouse' => ['Att/Row/Townhouse', 'Condo Townhouse'],
+        ];
+        $subtypes = [];
+        foreach ((array) ($filters['home_types'] ?? []) as $homeType) {
+            if (isset($subtypeMap[$homeType])) {
+                $subtypes = array_merge($subtypes, $subtypeMap[$homeType]);
+            }
+        }
+        if (! empty($filters['subtypes']) && is_array($filters['subtypes'])) {
+            $subtypes = array_merge($subtypes, array_map('strval', $filters['subtypes']));
+        }
+        $subtypes = array_values(array_unique($subtypes));
+        if ($subtypes !== []) {
+            $opts['subtypes'] = $subtypes;
+        }
+
+        return $opts;
     }
 
     protected function locationUsesTrebDistricts(array $filters): bool
