@@ -32,10 +32,10 @@ class CommunityIndexGuardMiddleware
      */
     private function cacheControl(array $result): string
     {
-        if ($result['rows'] !== [] || in_array($result['source'], ['HIT', 'STALE', 'COOLDOWN'], true)) {
-            return 'public, max-age=3600, stale-while-revalidate=86400';
+        if ($result['rows'] === []) {
+            return 'public, max-age=0, must-revalidate';
         }
 
-        return 'public, max-age=30';
+        return 'public, max-age=3600, stale-while-revalidate=86400';
     }
 }

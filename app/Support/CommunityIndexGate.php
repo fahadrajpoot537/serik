@@ -3,6 +3,7 @@
 namespace App\Support;
 
 use App\Jobs\RebuildCommunityIndexJob;
+use Illuminate\Bus\UniqueLock;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -38,6 +39,11 @@ final class CommunityIndexGate
         return (bool) config('serik.community_index.guard', true);
     }
 
+    public static function hasFreshCopy(): bool
+    {
+        return self::fresh() !== null;
+    }
+
     /**
      * Last good copy only. Never runs the group-by.
      *
@@ -54,7 +60,12 @@ final class CommunityIndexGate
             self::queueRebuild();
         }
 
-        return self::result(self::present(self::stale()), self::coolingDown() ? 'COOLDOWN' : 'STALE');
+        $rows = self::present(self::stale());
+        if ($rows === []) {
+            return self::result([], 'EMPTY');
+        }
+
+        return self::result($rows, self::coolingDown() ? 'COOLDOWN' : 'STALE');
     }
 
     /**
@@ -75,7 +86,13 @@ final class CommunityIndexGate
                 ]);
             }
 
-            $builder ??= static fn () => app(\Botble\RealEstate\Services\PropertySearchService::class)->buildPublicCommunityIndex();
+            $builder ??= static function () {
+                if (app()->bound('serik.community-index.builder')) {
+                    return app('serik.community-index.builder')();
+                }
+
+                return app(\Botble\RealEstate\Services\PropertySearchService::class)->buildPublicCommunityIndex();
+            };
             $built = $builder();
             if (! is_array($built)) {
                 $built = [];
@@ -94,10 +111,25 @@ final class CommunityIndexGate
             return self::present(self::stale());
         } finally {
             self::clearStatementTimeout();
-            try {
-                Cache::forget(self::QUEUED_KEY);
-            } catch (Throwable) {
-            }
+            self::releaseRebuildLock();
+        }
+    }
+
+    /**
+     * Drop the single-flight markers. A failed or finished build must accept
+     * another job. A hard kill cannot run this; uniqueFor expires the lock
+     * inside the worker timeout instead of leaving it held.
+     */
+    public static function releaseRebuildLock(): void
+    {
+        try {
+            (new UniqueLock(Cache::store()))->release(new RebuildCommunityIndexJob());
+        } catch (Throwable) {
+        }
+
+        try {
+            Cache::forget(self::QUEUED_KEY);
+        } catch (Throwable) {
         }
     }
 

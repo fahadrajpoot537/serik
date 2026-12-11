@@ -17,6 +17,7 @@ $app = Application::configure(basePath: dirname(__DIR__))
         \App\Console\Commands\SerikQueueStatusCommand::class,
         \App\Console\Commands\SerikQueueInstallImagesWorkerCommand::class,
         \App\Console\Commands\WarmHomepageCacheCommand::class,
+        \App\Console\Commands\WarmCommunityIndexCommand::class,
         \App\Console\Commands\RestoreAdminAccessCommand::class,
         \App\Console\Commands\TrebArchiveImportCommand::class,
         \App\Console\Commands\TrebArchiveHealthCommand::class,

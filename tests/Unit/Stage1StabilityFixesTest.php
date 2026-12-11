@@ -133,15 +133,29 @@ class Stage1StabilityFixesTest extends TestCase
                 'available_at' => $now - 10000,
                 'created_at' => $now - 10000,
             ],
+            [
+                'id' => 5,
+                'queue' => 'low',
+                'payload' => json_encode([
+                    'displayName' => 'App\\Jobs\\RunQueueSelfHealJob',
+                    'maxTries' => 1,
+                    'timeout' => 120,
+                ]),
+                'attempts' => 1,
+                'reserved_at' => $now - 200,
+                'available_at' => $now - 200,
+                'created_at' => $now - 200,
+            ],
         ]);
 
         $removed = SerikQueueJobHygiene::purgeExceededAttempts(50);
 
-        $this->assertSame(1, $removed);
+        $this->assertSame(2, $removed);
         $this->assertNotNull(DB::table('jobs')->where('id', 1)->first());
         $this->assertNotNull(DB::table('jobs')->where('id', 2)->first());
         $this->assertNull(DB::table('jobs')->where('id', 3)->first());
         $this->assertNotNull(DB::table('jobs')->where('id', 4)->first());
+        $this->assertNull(DB::table('jobs')->where('id', 5)->first());
         $this->assertSame('search-index', DB::table('jobs')->where('id', 1)->value('queue'));
         $this->assertSame('low', DB::table('jobs')->where('id', 2)->value('queue'));
     }

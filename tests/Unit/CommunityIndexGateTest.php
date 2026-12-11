@@ -2,11 +2,14 @@
 
 namespace Tests\Unit;
 
+use App\Console\Commands\WarmCommunityIndexCommand;
 use App\Http\Middleware\CommunityIndexGuardMiddleware;
 use App\Jobs\RebuildCommunityIndexJob;
 use App\Support\CommunityIndexGate;
+use Illuminate\Bus\UniqueLock;
 use Illuminate\Http\Request;
 use Illuminate\Log\Events\MessageLogged;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Event;
@@ -89,6 +92,79 @@ class CommunityIndexGateTest extends TestCase
             $logged,
             static fn (string $line): bool => str_contains($line, '[community-index] build failed')
         )));
+    }
+
+    public function test_empty_cache_returns_immediately_and_queues_one_job(): void
+    {
+        Bus::fake();
+        $middleware = new CommunityIndexGuardMiddleware();
+        $started = microtime(true);
+        $responses = [];
+
+        for ($i = 0; $i < 20; $i++) {
+            $responses[] = $middleware->handle(
+                Request::create('/api/v1/community-index', 'GET'),
+                static fn () => response('built on the request', 500)
+            );
+        }
+
+        $elapsed = microtime(true) - $started;
+
+        $this->assertLessThan(1.0, $elapsed);
+        foreach ($responses as $response) {
+            $this->assertSame(200, $response->getStatusCode());
+            $this->assertSame([], json_decode($response->getContent(), true));
+            $this->assertSame('EMPTY', $response->headers->get('X-Serik-Community-Index'));
+            $this->assertStringContainsString('max-age=0', (string) $response->headers->get('Cache-Control'));
+        }
+        Bus::assertDispatchedTimes(RebuildCommunityIndexJob::class, 1);
+    }
+
+    public function test_unique_lock_blocks_a_second_job_and_a_failed_build_releases_it(): void
+    {
+        $job = new RebuildCommunityIndexJob();
+        $lock = new UniqueLock(Cache::store());
+
+        $this->assertInstanceOf(\Illuminate\Contracts\Queue\ShouldBeUnique::class, $job);
+        $this->assertSame('serik-community-index', $job->uniqueId());
+        $this->assertSame(180, $job->timeout);
+        $this->assertSame(180, $job->uniqueFor);
+        $this->assertLessThan(RebuildCommunityIndexJob::WORKER_TIMEOUT_SECONDS, $job->timeout);
+        $this->assertLessThanOrEqual($job->timeout, $job->uniqueFor);
+        $this->assertSame(90000, (int) config('serik.community_index.job_timeout_ms'));
+        $this->assertLessThan($job->timeout * 1000, (int) config('serik.community_index.job_timeout_ms'));
+
+        $this->assertTrue($lock->acquire($job));
+        $this->assertFalse($lock->acquire($job));
+
+        CommunityIndexGate::rebuild(function (): array {
+            throw new RuntimeException('killed');
+        });
+
+        $this->assertTrue($lock->acquire($job));
+        $lock->release($job);
+        $this->assertNull(Cache::get(CommunityIndexGate::QUEUED_KEY));
+    }
+
+    public function test_warm_command_stores_the_index_the_high_worker_rebuilds(): void
+    {
+        app()->instance('serik.community-index.builder', static fn (): array => [
+            ['n' => 'Oakville', 'c' => 'Oakville'],
+        ]);
+
+        $exit = Artisan::call('serik:community-index:warm');
+
+        $this->assertSame(0, $exit);
+        $this->assertTrue(CommunityIndexGate::hasFreshCopy());
+        $this->assertSame(
+            [['n' => 'Oakville', 'c' => 'Oakville']],
+            Cache::get(CommunityIndexGate::FRESH_KEY)
+        );
+        $this->assertInstanceOf(
+            WarmCommunityIndexCommand::class,
+            Artisan::all()['serik:community-index:warm']
+        );
+        $this->assertSame('high', (new RebuildCommunityIndexJob())->queue);
     }
 
     public function test_json_null_community_names_are_excluded(): void
