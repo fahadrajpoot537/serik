@@ -149,6 +149,18 @@ class SyncAllGhlShowingsCommand extends Command
                     $queued++;
                 }
             } catch (\Throwable $e) {
+                if (str_starts_with($e->getMessage(), 'Property not found for MLS ')) {
+                    if (isset($task)) {
+                        try {
+                            $sync->markFailed($task, $e);
+                        } catch (\Throwable) {
+                        }
+                    }
+                    $skip++;
+
+                    continue;
+                }
+
                 $fail++;
                 $this->error("FAIL {$mls} ({$recordId}): " . $e->getMessage());
                 if (isset($task)) {

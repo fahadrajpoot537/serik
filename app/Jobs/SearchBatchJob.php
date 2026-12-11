@@ -88,10 +88,10 @@ class SearchBatchJob implements ShouldQueue, ShouldBeUniqueUntilProcessing
             $otherWaiting,
             (int) config('serik.search_sync.max_batches_per_job', 20),
             (int) config('serik.search_sync.max_seconds_per_job', 240),
-            filter_var(config('serik.search_sync.yield_to_other_low_jobs', true), FILTER_VALIDATE_BOOLEAN),
-            (int) config('serik.search_sync.busy_max_batches', 1),
-            (int) config('serik.search_sync.busy_max_seconds', 20),
-            (int) config('serik.search_sync.yield_delay_seconds', 5),
+            filter_var(config('serik.search_sync.yield_to_other_low_jobs', false), FILTER_VALIDATE_BOOLEAN),
+            (int) config('serik.search_sync.busy_max_batches', 20),
+            (int) config('serik.search_sync.busy_max_seconds', 240),
+            (int) config('serik.search_sync.yield_delay_seconds', 0),
         );
         $maxBatches = $plan['max_batches'];
         $deadline = microtime(true) + $plan['max_seconds'];

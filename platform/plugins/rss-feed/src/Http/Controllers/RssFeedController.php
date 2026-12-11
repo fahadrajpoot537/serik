@@ -6,6 +6,8 @@ use Botble\Base\Facades\BaseHelper;
 use Botble\Blog\Models\Post;
 use Botble\JobBoard\Models\Job;
 use Botble\Media\Facades\RvMedia;
+use Botble\RealEstate\Enums\ModerationStatusEnum;
+use Botble\RealEstate\Enums\PropertyStatusEnum;
 use Botble\RealEstate\Models\Property;
 use Botble\RealEstate\Repositories\Interfaces\ProjectInterface;
 use Botble\RealEstate\Repositories\Interfaces\PropertyInterface;
@@ -13,6 +15,7 @@ use Botble\RssFeed\Facades\RssFeed;
 use Botble\RssFeed\FeedItem;
 use Botble\Theme\Facades\Theme;
 use Botble\Theme\Http\Controllers\PublicController;
+use Illuminate\Support\Facades\DB;
 
 class RssFeedController extends PublicController
 {
@@ -110,20 +113,31 @@ class RssFeedController extends PublicController
 
                 $label = trans('plugins/rss-feed::rss-feed.properties');
 
-                // getProperties() sorts featured rows with a CASE expression.
-                // That filesorts the whole MLS table. This feed is not a browse
-                // page, so it was paying that sort, then get_headers() on each image.
-                $data = Property::query()
-                    ->active()
-                    ->residential()
+                // A server-local GET of this feed returned 500 at 95s and 70s.
+                // active() adds "expire_date >= now OR never_expired", and the
+                // old browse query added a featured CASE sort. Either one makes
+                // MySQL filesort the MLS table. Walk the primary key instead.
+                $query = Property::query()
+                    ->where('re_properties.moderation_status', ModerationStatusEnum::APPROVED)
+                    ->where('re_properties.status', PropertyStatusEnum::SELLING)
                     ->orderByDesc('re_properties.id')
                     ->limit(20)
-                    ->with(['slugable', 'categories', 'author'])
-                    ->get();
+                    ->with(['slugable', 'categories', 'author']);
+
+                if (in_array(DB::connection()->getDriverName(), ['mysql', 'mariadb'], true)) {
+                    $query->forceIndex('PRIMARY');
+                }
+
+                $data = $query->get();
+                $defaultImage = RvMedia::getDefaultImage();
 
                 foreach ($data as $item) {
-                    $imageURL = RvMedia::getImageUrl($item->image, null, false, RvMedia::getDefaultImage());
-                    $summary = BaseHelper::clean(mb_substr(strip_tags((string) $item->description), 0, 400));
+                    $imageURL = RvMedia::getImageUrl($item->image, null, false, $defaultImage);
+                    $raw = (string) $item->description;
+                    if (strlen($raw) > 500) {
+                        $raw = substr($raw, 0, 500);
+                    }
+                    $summary = trim(preg_replace('/\s+/', ' ', strip_tags($raw)) ?? '');
 
                     $feedItem = FeedItem::create()
                         ->id($item->id)

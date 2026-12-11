@@ -28,6 +28,27 @@ class FeedGeoAndWarmQueueTest extends TestCase
         $this->assertLessThan(1.0, $elapsed);
     }
 
+    public function test_property_feed_query_walks_the_primary_key(): void
+    {
+        $source = file_get_contents(base_path('platform/plugins/rss-feed/src/Http/Controllers/RssFeedController.php'));
+        $start = strpos($source, "case 'properties':");
+        $end = strpos($source, "case 'projects':");
+        $this->assertNotFalse($start);
+        $this->assertNotFalse($end);
+        $block = substr($source, $start, $end - $start);
+
+        $this->assertStringContainsString("orderByDesc('re_properties.id')", $block);
+        $this->assertStringContainsString('->limit(20)', $block);
+        $this->assertStringContainsString("forceIndex('PRIMARY')", $block);
+        $this->assertStringContainsString("PropertyStatusEnum::SELLING", $block);
+        $this->assertStringNotContainsString('->active()', $block);
+        $this->assertStringNotContainsString('->residential()', $block);
+        $this->assertStringNotContainsString('is_featured', $block);
+        $this->assertStringNotContainsString('get_headers', $block);
+        $this->assertStringNotContainsString('remoteFilesize', $block);
+        $this->assertStringContainsString('substr($raw, 0, 500)', $block);
+    }
+
     public function test_geo_block_does_not_call_a_country_api_on_the_request(): void
     {
         config(['serik.geo_block.enabled' => true]);

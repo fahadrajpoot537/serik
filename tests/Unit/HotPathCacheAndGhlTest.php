@@ -2,6 +2,7 @@
 
 namespace Tests\Unit;
 
+use App\Jobs\ProcessGhlMlsSyncTaskJob;
 use App\Models\GhlMlsSyncTask;
 use App\Services\GoHighLevel\GoHighLevelHttpClient;
 use App\Services\GoHighLevel\GoHighLevelPermanentException;
@@ -13,8 +14,11 @@ use App\Services\GoHighLevel\GoHighLevelMlsPendingService;
 use App\Support\OntarioSeoPageCache;
 use Illuminate\Http\Request;
 use Theme\homzen\Supports\TrebPropertyHelper;
+use Illuminate\Log\Events\MessageLogged;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Schema;
 use Mockery;
 use ReflectionMethod;
@@ -220,6 +224,88 @@ class HotPathCacheAndGhlTest extends TestCase
 
         $second = $sync->processTask($reset->fresh());
         $this->assertSame(GhlMlsSyncTask::STATUS_UNRESOLVED, $second->status);
+    }
+
+    public function test_unresolved_status_does_not_log_property_not_found(): void
+    {
+        $this->makeTaskTable();
+        config(['services.gohighlevel.enabled' => true]);
+        $logged = [];
+        Event::listen(MessageLogged::class, function (MessageLogged $event) use (&$logged): void {
+            $logged[] = $event->message . ' ' . json_encode($event->context);
+        });
+
+        $task = GhlMlsSyncTask::query()->create([
+            'contact_id' => 'rec-x5277830',
+            'mls_number' => 'X5277830',
+            'showing_record_id' => 'rec-x5277830',
+            'status' => GhlMlsSyncTask::STATUS_UNRESOLVED,
+            'external_key' => 'showing:rec-x5277830:X5277830',
+            'last_error' => 'Property not found for MLS X5277830',
+            'attempts' => 4,
+            'mapped_fields' => ['mls_number' => 'X5277830'],
+        ]);
+
+        $pending = app(GoHighLevelMlsPendingService::class);
+        $again = $pending->enqueue('', 'X5277830', null, [], 'rec-x5277830');
+        $this->assertSame(GhlMlsSyncTask::STATUS_UNRESOLVED, $again->status);
+        $this->assertSame('Property not found for MLS X5277830', $again->last_error);
+        $this->assertSame(4, (int) $again->attempts);
+
+        $objectMapper = Mockery::mock(GoHighLevelShowingObjectMapper::class);
+        $objectMapper->shouldNotReceive('mapFromMls');
+        $http = Mockery::mock(GoHighLevelHttpClient::class);
+        $http->shouldReceive('enabled')->andReturn(true);
+        $sync = new GoHighLevelShowingSyncService(
+            $http,
+            $objectMapper,
+            Mockery::mock(GoHighLevelShowingObjectRepository::class),
+        );
+        $returned = $sync->processTask($again->fresh());
+        $this->assertSame(GhlMlsSyncTask::STATUS_UNRESOLVED, $returned->status);
+        $this->assertSame(4, (int) $returned->attempts);
+
+        $sync->markFailed(
+            $returned->fresh(),
+            new GoHighLevelPermanentException('Property not found for MLS X5277830')
+        );
+
+        $jobSync = Mockery::mock(GoHighLevelShowingSyncService::class);
+        $jobSync->shouldNotReceive('processTask');
+        $jobSync->shouldNotReceive('markFailed');
+        $job = new ProcessGhlMlsSyncTaskJob((int) $task->id);
+        $job->handle($jobSync);
+
+        $objects = Mockery::mock(GoHighLevelShowingObjectRepository::class);
+        $objects->shouldReceive('objectKey')->andReturn('custom_objects.showings');
+        $objects->shouldReceive('listAllRecords')->once()->andReturn([[
+            'id' => 'rec-x5277830',
+            'properties' => ['mls_number' => 'X5277830'],
+        ]]);
+        $this->app->instance(GoHighLevelShowingObjectRepository::class, $objects);
+        $this->app->instance(GoHighLevelShowingSyncService::class, $jobSync);
+        Cache::put('treb_dla_office_phone_dir_v3', ['by_key' => [], 'by_name' => []], 600);
+
+        $exit = Artisan::call('serik:ghl:sync-all-showings', [
+            '--only-empty' => true,
+            '--sync' => true,
+            '--limit' => 1,
+            '--page-size' => 1,
+        ]);
+        $output = Artisan::output();
+
+        $this->assertSame(0, $exit);
+        $this->assertStringNotContainsString('Property not found', $output);
+        $this->assertStringNotContainsString('FAIL', $output);
+        $this->assertSame(GhlMlsSyncTask::STATUS_UNRESOLVED, $task->fresh()->status);
+        $this->assertSame('X5277830', $task->fresh()->mapped_fields['mls_number']);
+        $this->assertSame(
+            [],
+            array_values(array_filter(
+                $logged,
+                static fn (string $line): bool => str_contains($line, 'Property not found for MLS')
+            ))
+        );
     }
 
     private function makeTaskTable(): void

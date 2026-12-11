@@ -22,16 +22,16 @@ class GoHighLevelShowingSyncService
 
     public function processTask(GhlMlsSyncTask $task): GhlMlsSyncTask
     {
+        if ($this->keepKnownMiss($task)) {
+            return $task;
+        }
+
         if (! $this->http->enabled()) {
             throw new \RuntimeException('GoHighLevel credentials are not configured.');
         }
 
         if (! config('gohighlevel.mls_sync.enabled', true)) {
             throw new \RuntimeException('GHL MLS sync is disabled.');
-        }
-
-        if ($this->keepKnownMiss($task)) {
-            return $task;
         }
 
         $task->status = GhlMlsSyncTask::STATUS_PROCESSING;
@@ -453,6 +453,16 @@ class GoHighLevelShowingSyncService
             return false;
         }
 
+        if ($mls !== '' && $mapper->hasUsableLocalRecord($mls)) {
+            $mapper->forgetPermanentMiss($mls);
+            if ($task->status === GhlMlsSyncTask::STATUS_UNRESOLVED) {
+                $task->status = GhlMlsSyncTask::STATUS_PENDING;
+                $task->save();
+            }
+
+            return false;
+        }
+
         $dirty = false;
         if ($task->status !== GhlMlsSyncTask::STATUS_UNRESOLVED) {
             $task->status = GhlMlsSyncTask::STATUS_UNRESOLVED;
@@ -480,8 +490,10 @@ class GoHighLevelShowingSyncService
         if ($unresolved) {
             app(GoHighLevelShowingFieldMapper::class)->rememberPermanentMiss((string) $task->mls_number);
         }
-        $alreadyUnresolved = $unresolved
-            && $task->status === GhlMlsSyncTask::STATUS_UNRESOLVED;
+        $alreadyUnresolved = $unresolved && (
+            $task->status === GhlMlsSyncTask::STATUS_UNRESOLVED
+            || str_starts_with((string) $task->last_error, 'Property not found for MLS ')
+        );
 
         $task->status = $unresolved
             ? GhlMlsSyncTask::STATUS_UNRESOLVED

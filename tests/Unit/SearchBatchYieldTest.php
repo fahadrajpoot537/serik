@@ -16,13 +16,13 @@ class SearchBatchYieldTest extends TestCase
         $this->assertSame(0, $plan['continuation_delay_seconds']);
     }
 
-    public function test_waiting_low_jobs_shorten_the_slice_and_delay_the_continuation(): void
+    public function test_waiting_low_jobs_do_not_shrink_the_search_drain(): void
     {
-        $plan = SearchBatchYield::plan(2, 20, 240);
+        $plan = SearchBatchYield::plan(309, 20, 240, true, 1, 20, 5);
 
-        $this->assertSame(1, $plan['max_batches']);
-        $this->assertSame(20, $plan['max_seconds']);
-        $this->assertSame(5, $plan['continuation_delay_seconds']);
+        $this->assertSame(20, $plan['max_batches']);
+        $this->assertSame(240, $plan['max_seconds']);
+        $this->assertSame(0, $plan['continuation_delay_seconds']);
     }
 
     public function test_yield_can_be_turned_off(): void

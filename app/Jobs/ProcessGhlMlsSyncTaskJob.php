@@ -83,11 +83,22 @@ class ProcessGhlMlsSyncTaskJob implements ShouldQueue, ShouldBeUniqueUntilProces
                 return;
             }
 
+            if ($task->status === GhlMlsSyncTask::STATUS_UNRESOLVED || $sync->keepKnownMiss($task)) {
+                return;
+            }
+
             $sync->processTask($task);
             GoHighLevelMetrics::observeLatency('job_latency', (microtime(true) - $t0) * 1000);
         } catch (GoHighLevelPermanentException $e) {
             $task->refresh();
             $sync->markFailed($task, $e);
+            if (
+                str_starts_with($e->getMessage(), 'Property not found for MLS ')
+                || $task->status === GhlMlsSyncTask::STATUS_UNRESOLVED
+            ) {
+                return;
+            }
+
             GoHighLevelMetrics::incrDay('sync_failed');
 
             Log::channel('ghl_sync')->error('GoHighLevel MLS sync permanent failure (no retry)', [

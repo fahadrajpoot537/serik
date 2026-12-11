@@ -3,11 +3,13 @@
 namespace App\Support;
 
 /**
- * How long SearchBatchJob may hold the low worker before other low-queue jobs run.
+ * How long one SearchBatchJob may run.
  *
- * An empty low queue keeps the full slice and an immediate continuation, so the
- * search backlog still drains. Waiting jobs shrink the slice and delay the
- * continuation so the worker pops them next.
+ * A delayed continuation is what lets the single worker pop a low-queue job.
+ * Those jobs include AMP warm closures that hold the process for a long HTTP
+ * call, so the next search slice never starts. Pending dropped by one batch
+ * (50 rows) while low grew. The drain keeps the full slice and requeues
+ * immediately. $otherJobsWaiting is accepted so existing callers stay valid.
  */
 final class SearchBatchYield
 {
@@ -18,7 +20,7 @@ final class SearchBatchYield
         int $otherJobsWaiting,
         int $maxBatches,
         int $maxSeconds,
-        bool $yield = true,
+        bool $yield = false,
         int $busyBatches = 1,
         int $busySeconds = 20,
         int $delaySeconds = 5,
@@ -26,18 +28,14 @@ final class SearchBatchYield
         $maxBatches = max(1, $maxBatches);
         $maxSeconds = max(30, min(270, $maxSeconds));
 
-        if ($otherJobsWaiting <= 0 || ! $yield) {
-            return [
-                'max_batches' => $maxBatches,
-                'max_seconds' => $maxSeconds,
-                'continuation_delay_seconds' => 0,
-            ];
-        }
+        // $otherJobsWaiting, $yield, and the busy limits stay in the signature
+        // so config can still be passed. They must not shrink this slice.
+        unset($otherJobsWaiting, $yield, $busyBatches, $busySeconds, $delaySeconds);
 
         return [
-            'max_batches' => min($maxBatches, max(1, $busyBatches)),
-            'max_seconds' => min($maxSeconds, max(5, $busySeconds)),
-            'continuation_delay_seconds' => max(1, $delaySeconds),
+            'max_batches' => $maxBatches,
+            'max_seconds' => $maxSeconds,
+            'continuation_delay_seconds' => 0,
         ];
     }
 }

@@ -680,21 +680,32 @@ class GoHighLevelShowingFieldMapper
     }
 
     /**
-     * True when this MLS already failed lookup and is still absent locally.
-     * A later import clears the memory and the showing can sync.
+     * True when this MLS was already recorded as missing.
+     * A local row does not clear it here: exists() was reopening the task,
+     * the sync then threw again, and laravel.log got another line while
+     * serik:ghl:status still showed unresolved.
      */
     public function isUnresolvedMiss(string $mls, ?string $lastError, ?string $status): bool
     {
         $mls = strtoupper(trim($mls));
-        if ($mls !== '' && $this->hasLocalProperty($mls)) {
-            $this->forgetPermanentMiss($mls);
-
-            return false;
-        }
 
         return $status === \App\Models\GhlMlsSyncTask::STATUS_UNRESOLVED
             || ($mls !== '' && $this->hasPermanentMiss($mls))
             || str_starts_with((string) $lastError, 'Property not found for MLS ');
+    }
+
+    /**
+     * A real local row that can be mapped. Used only to resume a miss.
+     */
+    public function hasUsableLocalRecord(string $mls): bool
+    {
+        try {
+            $record = $this->recordFromLocalDatabase($mls);
+
+            return is_array($record) && $record !== [] && trim((string) ($record['ListingKey'] ?? '')) !== '';
+        } catch (\Throwable) {
+            return false;
+        }
     }
 
     /**

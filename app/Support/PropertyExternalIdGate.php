@@ -172,7 +172,9 @@ final class PropertyExternalIdGate
 
         if (self::usesDatabaseLock()) {
             $seconds = max(1, (int) config('serik.property_external_id_lock_seconds', 20));
-            $row = DB::selectOne('SELECT GET_LOCK(?, ?) AS acquired', [$name, $seconds]);
+            // The timeout is an integer literal. MySQL 8 rejects a bound string
+            // for GET_LOCK's second argument when prepares are not emulated.
+            $row = DB::selectOne('SELECT GET_LOCK(?, ' . $seconds . ') AS acquired', [$name]);
             if ((int) ($row->acquired ?? 0) !== 1) {
                 throw new RuntimeException('Timed out waiting to write listing ' . $externalId);
             }
