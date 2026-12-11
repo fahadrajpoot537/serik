@@ -3,10 +3,13 @@
 namespace Tests\Unit;
 
 use App\Http\Middleware\CommunityIndexGuardMiddleware;
+use App\Jobs\RebuildCommunityIndexJob;
 use App\Support\CommunityIndexGate;
 use Illuminate\Http\Request;
+use Illuminate\Log\Events\MessageLogged;
+use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Cache;
-use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use RuntimeException;
 use Tests\TestCase;
 
@@ -25,88 +28,80 @@ class CommunityIndexGateTest extends TestCase
             'serik.community_index.stale_ttl' => 300,
             'serik.community_index.failure_ttl' => 60,
             'serik.community_index.require_statement_timeout' => false,
+            'queue.default' => 'database',
         ]);
         Cache::flush();
     }
 
-    public function test_cold_build_runs_once_then_cache_hit(): void
+    public function test_web_request_serves_stale_and_queues_one_rebuild(): void
     {
-        $calls = 0;
-        $builder = function () use (&$calls): array {
-            $calls++;
+        Bus::fake();
+        Cache::put(CommunityIndexGate::STALE_KEY, [
+            ['n' => 'Mimico', 'c' => 'Toronto', 't' => 10],
+            ['n' => 'null', 'c' => 'Kitchener', 't' => 2230],
+        ], 300);
 
-            return [['n' => 'Etobicoke', 'c' => 'Toronto', 't' => 12]];
-        };
+        $first = CommunityIndexGate::resolve();
+        $second = CommunityIndexGate::resolve();
 
-        $first = CommunityIndexGate::resolve($builder);
-        $second = CommunityIndexGate::resolve($builder);
-
-        $this->assertSame(1, $calls);
-        $this->assertSame('MISS', $first['source']);
-        $this->assertSame('HIT', $second['source']);
-        $this->assertSame('Etobicoke', $second['rows'][0]['n']);
-    }
-
-    public function test_waiter_does_not_run_the_query_while_the_lock_is_held(): void
-    {
-        Cache::put(CommunityIndexGate::STALE_KEY, [['n' => 'Mississauga']], 300);
-        $lock = Cache::lock(CommunityIndexGate::LOCK_KEY, 30);
-        $this->assertTrue($lock->get());
-
-        try {
-            $calls = 0;
-            $result = CommunityIndexGate::resolve(function () use (&$calls): array {
-                $calls++;
-
-                return [['n' => 'built']];
-            });
-        } finally {
-            $lock->release();
-        }
-
-        $this->assertSame(0, $calls);
-        $this->assertSame('BUSY', $result['source']);
-        $this->assertSame('Mississauga', $result['rows'][0]['n']);
+        $this->assertSame('STALE', $first['source']);
+        $this->assertSame('STALE', $second['source']);
+        $this->assertSame('Mimico', $first['rows'][0]['n']);
+        $this->assertCount(1, $first['rows']);
         $this->assertNull(Cache::get(CommunityIndexGate::FRESH_KEY));
+        Bus::assertDispatchedTimes(RebuildCommunityIndexJob::class, 1);
+        Bus::assertDispatched(RebuildCommunityIndexJob::class, function (RebuildCommunityIndexJob $job): bool {
+            return $job->queue === 'high';
+        });
     }
 
-    public function test_failed_build_serves_stale_and_does_not_retry_during_cooldown(): void
+    public function test_cached_index_does_not_queue_a_rebuild(): void
+    {
+        Bus::fake();
+        Cache::put(CommunityIndexGate::FRESH_KEY, [['n' => 'Etobicoke', 'c' => 'Toronto', 't' => 12]], 120);
+
+        $result = CommunityIndexGate::resolve();
+
+        $this->assertSame('HIT', $result['source']);
+        $this->assertSame('Etobicoke', $result['rows'][0]['n']);
+        Bus::assertNotDispatched(RebuildCommunityIndexJob::class);
+    }
+
+    public function test_rebuild_logs_a_failure_and_keeps_the_last_copy(): void
     {
         Cache::put(CommunityIndexGate::STALE_KEY, [['n' => 'Barrie']], 300);
-        $calls = 0;
-        $builder = function () use (&$calls): array {
-            $calls++;
-            throw new RuntimeException('max_statement_time exceeded');
-        };
-
-        $failed = CommunityIndexGate::resolve($builder);
-        $again = CommunityIndexGate::resolve($builder);
-
-        $this->assertSame(1, $calls);
-        $this->assertSame('ERROR', $failed['source']);
-        $this->assertSame('COOLDOWN', $again['source']);
-        $this->assertSame('Barrie', $failed['rows'][0]['n']);
-        $this->assertSame('Barrie', $again['rows'][0]['n']);
-        $this->assertNull(Cache::get(CommunityIndexGate::FRESH_KEY));
-    }
-
-    public function test_cold_build_is_skipped_when_the_statement_timeout_cannot_be_set(): void
-    {
-        config(['serik.community_index.require_statement_timeout' => true]);
-        DB::shouldReceive('statement')->atLeast()->once()->andThrow(new RuntimeException('unknown system variable'));
-        DB::shouldReceive('selectOne')->never();
-
-        $calls = 0;
-        $result = CommunityIndexGate::resolve(function () use (&$calls): array {
-            $calls++;
-
-            return [['n' => 'nope']];
+        $logged = [];
+        Event::listen(MessageLogged::class, function (MessageLogged $event) use (&$logged): void {
+            $logged[] = $event->level . ' ' . $event->message;
         });
 
-        $this->assertSame(0, $calls);
-        $this->assertSame([], $result['rows']);
-        $this->assertSame('SKIPPED', $result['source']);
+        $rows = CommunityIndexGate::rebuild(function (): array {
+            throw new RuntimeException('max_statement_time exceeded');
+        });
+
+        $web = CommunityIndexGate::resolve();
+
+        $this->assertSame([['n' => 'Barrie']], $rows);
+        $this->assertSame('COOLDOWN', $web['source']);
+        $this->assertSame('Barrie', $web['rows'][0]['n']);
         $this->assertNull(Cache::get(CommunityIndexGate::FRESH_KEY));
+        $this->assertNotSame([], array_values(array_filter(
+            $logged,
+            static fn (string $line): bool => str_contains($line, '[community-index] build failed')
+        )));
+    }
+
+    public function test_json_null_community_names_are_excluded(): void
+    {
+        $rows = CommunityIndexGate::present([
+            ['n' => 'null', 'c' => 'Kitchener', 't' => 2230],
+            ['n' => 'NULL', 'c' => 'Toronto', 't' => 1],
+            ['n' => 'Church-Yonge Corridor', 'c' => 'Toronto', 't' => 4],
+        ]);
+
+        $this->assertSame(['Church-Yonge Corridor'], array_column($rows, 'n'));
+        $this->assertFalse(CommunityIndexGate::usableName('null'));
+        $this->assertTrue(CommunityIndexGate::usableName('Waterfront Communities C1'));
     }
 
     public function test_middleware_returns_the_cached_index_without_calling_the_controller(): void

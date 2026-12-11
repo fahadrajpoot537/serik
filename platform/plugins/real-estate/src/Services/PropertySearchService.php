@@ -970,21 +970,34 @@ class PropertySearchService
      */
     public function getPublicCommunityIndex(): array
     {
-        return SerikCache::remember('serik_community_index_public_v2', 21600, function () {
-            $out = [];
+        return \App\Support\CommunityIndexGate::resolve()['rows'];
+    }
 
-            foreach ($this->getCommunityIndex() as $row) {
-                $out[] = [
-                    'n' => (string) ($row['name'] ?? ''),
-                    'c' => (string) ($row['city'] ?? ''),
-                    'la' => $row['lat'] ?? null,
-                    'lo' => $row['lng'] ?? null,
-                    't' => (int) ($row['count'] ?? 1),
-                ];
+    /**
+     * Group-by used only by RebuildCommunityIndexJob.
+     *
+     * @return array<int, array{n: string, c: string, la: float|null, lo: float|null, t: int}>
+     */
+    public function buildPublicCommunityIndex(): array
+    {
+        $out = [];
+
+        foreach ($this->getCommunityIndex() as $row) {
+            $name = (string) ($row['name'] ?? '');
+            if (! \App\Support\CommunityIndexGate::usableName($name)) {
+                continue;
             }
 
-            return $out;
-        });
+            $out[] = [
+                'n' => $name,
+                'c' => (string) ($row['city'] ?? ''),
+                'la' => $row['lat'] ?? null,
+                'lo' => $row['lng'] ?? null,
+                't' => (int) ($row['count'] ?? 1),
+            ];
+        }
+
+        return $out;
     }
 
     /**
@@ -1041,9 +1054,13 @@ class PropertySearchService
             $index = [];
 
             foreach ($rows as $row) {
-                $rawRegion = (string) ($row->raw_region ?? '');
+                $rawRegion = trim((string) ($row->raw_region ?? ''));
+                if ($rawRegion === '' || strcasecmp($rawRegion, 'null') === 0) {
+                    continue;
+                }
+
                 $name = TrebPropertyHelper::formatRegionLabel($rawRegion);
-                if ($name === '' || preg_match('/^[A-Z]\d+$/i', $name)) {
+                if (! \App\Support\CommunityIndexGate::usableName($name)) {
                     continue;
                 }
 
@@ -1197,6 +1214,8 @@ class PropertySearchService
                 DB::raw('AVG(CASE WHEN p.latitude != 0 AND p.longitude != 0 THEN p.longitude END) as avg_lng'),
                 DB::raw('COUNT(*) as cnt'),
             ])
+            ->whereRaw('JSON_EXTRACT(mb.meta_value, "$.CityRegion") IS NOT NULL')
+            ->whereRaw('LOWER(JSON_UNQUOTE(JSON_EXTRACT(mb.meta_value, "$.CityRegion"))) <> ?', ['null'])
             ->groupBy('raw_region', 'raw_city')
             ->orderByDesc('cnt')
             ->get();
@@ -1207,7 +1226,7 @@ class PropertySearchService
         $groups = DB::select(
             'SELECT amp_region AS raw_region, amp_city AS raw_city, COUNT(*) AS cnt, MAX(reference_id) AS sample_id
              FROM meta_boxes
-             WHERE meta_key = ? AND reference_type = ? AND amp_region IS NOT NULL AND amp_region <> ""
+             WHERE meta_key = ? AND reference_type = ? AND amp_region IS NOT NULL AND amp_region <> "" AND LOWER(TRIM(amp_region)) <> "null"
              GROUP BY amp_region, amp_city',
             ['amp_snapshot', Property::class]
         );

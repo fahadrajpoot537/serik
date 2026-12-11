@@ -3,7 +3,6 @@
 namespace App\Http\Middleware;
 
 use App\Support\CommunityIndexGate;
-use Botble\RealEstate\Services\PropertySearchService;
 use Closure;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -20,11 +19,7 @@ class CommunityIndexGuardMiddleware
             return $next($request);
         }
 
-        $result = CommunityIndexGate::resolve(function () {
-            $index = app(PropertySearchService::class)->getPublicCommunityIndex();
-
-            return is_array($index) ? $index : [];
-        });
+        $result = CommunityIndexGate::resolve();
 
         return response()
             ->json($result['rows'])
@@ -37,7 +32,7 @@ class CommunityIndexGuardMiddleware
      */
     private function cacheControl(array $result): string
     {
-        if ($result['rows'] !== [] || $result['source'] === 'HIT' || $result['source'] === 'MISS') {
+        if ($result['rows'] !== [] || in_array($result['source'], ['HIT', 'STALE', 'COOLDOWN'], true)) {
             return 'public, max-age=3600, stale-while-revalidate=86400';
         }
 

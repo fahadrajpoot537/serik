@@ -275,13 +275,15 @@ return [
     |--------------------------------------------------------------------------
     | Community index (/api/v1/community-index)
     |--------------------------------------------------------------------------
-    | Cold build is a JSON_EXTRACT group-by. One worker builds it under a
-    | statement timeout; overlapping requests reuse the cached or stale list.
-    | Rollback: SERIK_COMMUNITY_INDEX_GUARD=false
+    | The web request serves the last good copy. RebuildCommunityIndexJob runs
+    | on the high worker with a longer statement limit. The 5-minute scheduler
+    | is not used. Rollback: SERIK_COMMUNITY_INDEX_GUARD=false
     */
     'community_index' => [
         'guard' => filter_var(env('SERIK_COMMUNITY_INDEX_GUARD', true), FILTER_VALIDATE_BOOLEAN),
         'timeout_ms' => (int) env('SERIK_COMMUNITY_INDEX_TIMEOUT_MS', 20000),
+        'job_timeout' => (int) env('SERIK_COMMUNITY_INDEX_JOB_TIMEOUT', 180),
+        'job_timeout_ms' => (int) env('SERIK_COMMUNITY_INDEX_JOB_TIMEOUT_MS', 90000),
         'lock_seconds' => (int) env('SERIK_COMMUNITY_INDEX_LOCK_SECONDS', 12),
         'wait_seconds' => (int) env('SERIK_COMMUNITY_INDEX_WAIT_SECONDS', 0),
         'ttl' => (int) env('SERIK_COMMUNITY_INDEX_TTL', 21600),

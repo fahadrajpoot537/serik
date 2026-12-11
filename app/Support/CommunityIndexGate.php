@@ -2,22 +2,22 @@
 
 namespace App\Support;
 
-use Illuminate\Contracts\Cache\LockTimeoutException;
+use App\Jobs\RebuildCommunityIndexJob;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Throwable;
 
 /**
- * Single-flight cache for /api/v1/community-index.
+ * Cache for /api/v1/community-index.
  *
- * The cold query is a JSON_EXTRACT group-by. PHP's set_time_limit does not
- * interrupt a blocking MySQL call, and SerikCache::remember gives up its lock
- * after 15s then lets every waiter run the query. IIS then kills those workers
- * around 120s and returns HTTP 500.
+ * A web request never runs the group-by. On Windows, max_execution_time is
+ * wall-clock time and does not interrupt a blocking MySQL call, so the 15s
+ * PHP limit was logged only after MySQL's 20s statement cap returned, and the
+ * client saw HTTP 500 at about 20s with no [community-index] line.
  *
- * One request builds. Others wait briefly and receive the previous payload, or
- * an empty list, without starting another scan. The build is allowed only when
- * the database accepted a statement timeout.
+ * The request serves the last good copy. RebuildCommunityIndexJob builds on
+ * the high worker, which is already running, with its own longer limit.
  *
  * Rollback: SERIK_COMMUNITY_INDEX_GUARD=false
  */
@@ -31,96 +31,131 @@ final class CommunityIndexGate
 
     public const LOCK_KEY = 'serik:community-index:build';
 
+    public const QUEUED_KEY = 'serik:community-index:queued';
+
     public static function enabled(): bool
     {
         return (bool) config('serik.community_index.guard', true);
     }
 
     /**
-     * @param  callable(): mixed  $builder
+     * Last good copy only. Never runs the group-by.
+     *
      * @return array{rows: array<int, mixed>, source: string}
      */
-    public static function resolve(callable $builder): array
+    public static function resolve(): array
     {
         $fresh = self::fresh();
         if ($fresh !== null) {
-            return self::result($fresh, 'HIT');
+            return self::result(self::present($fresh), 'HIT');
         }
 
-        if (self::coolingDown()) {
-            return self::result(self::stale(), 'COOLDOWN');
+        if (! self::coolingDown()) {
+            self::queueRebuild();
         }
 
-        $timeoutMs = max(500, (int) config('serik.community_index.timeout_ms', 4000));
-        $lockSeconds = max(
-            (int) config('serik.community_index.lock_seconds', 12),
-            (int) ceil($timeoutMs / 1000) + 4
-        );
-        $waitSeconds = max(0, (int) config('serik.community_index.wait_seconds', 0));
-        $source = 'MISS';
+        return self::result(self::present(self::stale()), self::coolingDown() ? 'COOLDOWN' : 'STALE');
+    }
+
+    /**
+     * Called by RebuildCommunityIndexJob. The web request does not call this.
+     *
+     * @param  (callable(): mixed)|null  $builder
+     * @return array<int, mixed>
+     */
+    public static function rebuild(?callable $builder = null): array
+    {
+        @set_time_limit(0);
+        $timeoutMs = max(20000, (int) config('serik.community_index.job_timeout_ms', 90000));
 
         try {
-            $rows = Cache::lock(self::LOCK_KEY, $lockSeconds)->block(
-                $waitSeconds,
-                function () use ($builder, $timeoutMs, &$source) {
-                    $again = self::fresh();
-                    if ($again !== null) {
-                        $source = 'HIT';
+            if (self::requiresTimeout() && ! self::applyStatementTimeout($timeoutMs)) {
+                Log::error('[community-index] statement timeout unavailable', [
+                    'timeout_ms' => $timeoutMs,
+                ]);
+            }
 
-                        return $again;
-                    }
+            $builder ??= static fn () => app(\Botble\RealEstate\Services\PropertySearchService::class)->buildPublicCommunityIndex();
+            $built = $builder();
+            if (! is_array($built)) {
+                $built = [];
+            }
 
-                    if (self::coolingDown()) {
-                        $source = 'COOLDOWN';
+            $built = self::present($built);
+            self::store($built);
 
-                        return self::stale();
-                    }
-
-                    if (self::requiresTimeout() && ! self::applyStatementTimeout($timeoutMs)) {
-                        self::clearStatementTimeout();
-                        self::markCooldown();
-                        SerikSafeLog::write('warning', '[community-index] statement timeout unavailable; skipped cold build');
-                        $source = 'SKIPPED';
-
-                        return self::stale();
-                    }
-
-                    try {
-                        @set_time_limit(min(15, max(5, (int) ceil($timeoutMs / 1000) + 2)));
-                        $built = $builder();
-                    } catch (Throwable $e) {
-                        self::markCooldown();
-                        SerikSafeLog::write('warning', '[community-index] build failed', [
-                            'error' => mb_substr($e->getMessage(), 0, 300),
-                        ]);
-                        $source = 'ERROR';
-
-                        return self::stale();
-                    } finally {
-                        self::clearStatementTimeout();
-                    }
-
-                    if (! is_array($built)) {
-                        $built = [];
-                    }
-
-                    self::store($built);
-                    $source = 'MISS';
-
-                    return $built;
-                }
-            );
-        } catch (LockTimeoutException) {
-            return self::result(self::stale(), 'BUSY');
+            return $built;
         } catch (Throwable $e) {
-            SerikSafeLog::write('warning', '[community-index] lock failed; skipped cold build', [
+            self::markCooldown();
+            Log::error('[community-index] build failed', [
+                'error' => mb_substr($e->getMessage(), 0, 500),
+            ]);
+
+            return self::present(self::stale());
+        } finally {
+            self::clearStatementTimeout();
+            try {
+                Cache::forget(self::QUEUED_KEY);
+            } catch (Throwable) {
+            }
+        }
+    }
+
+    public static function queueRebuild(): void
+    {
+        if (config('queue.default') === 'sync') {
+            Log::warning('[community-index] rebuild skipped because QUEUE_CONNECTION is sync');
+
+            return;
+        }
+
+        $ttl = max(60, (int) config('serik.community_index.job_timeout', 180));
+        try {
+            if (! Cache::add(self::QUEUED_KEY, 1, $ttl)) {
+                return;
+            }
+        } catch (Throwable $e) {
+            Log::error('[community-index] rebuild was not queued', [
                 'error' => mb_substr($e->getMessage(), 0, 300),
             ]);
 
-            return self::result(self::stale(), 'BUSY');
+            return;
         }
 
-        return self::result(is_array($rows) ? $rows : [], $source);
+        RebuildCommunityIndexJob::dispatch();
+    }
+
+    public static function usableName(?string $name): bool
+    {
+        $name = trim((string) $name);
+        if ($name === '' || strcasecmp($name, 'null') === 0 || strcasecmp($name, 'undefined') === 0) {
+            return false;
+        }
+
+        return ! preg_match('/^[A-Z]\d+$/i', $name);
+    }
+
+    /**
+     * @param  array<int, mixed>  $rows
+     * @return array<int, mixed>
+     */
+    public static function present(array $rows): array
+    {
+        $out = [];
+        foreach ($rows as $row) {
+            if (! is_array($row)) {
+                continue;
+            }
+
+            $name = (string) ($row['n'] ?? $row['name'] ?? '');
+            if (! self::usableName($name)) {
+                continue;
+            }
+
+            $out[] = $row;
+        }
+
+        return $out;
     }
 
     /**

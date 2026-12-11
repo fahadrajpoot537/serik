@@ -3697,6 +3697,27 @@ class TrebPropertyHelper
     }
 
     /**
+     * PropertyRooms has ListingKey. ResourceRecordKey is not a property on that
+     * entity and AMP returns 400: "The property 'ResourceRecordKey' ... is invalid."
+     *
+     * @return list<string>
+     */
+    public static function propertyRoomsUrls(string $listingKey): array
+    {
+        $listingKey = strtoupper(trim($listingKey));
+        $listingKey = str_replace("'", "''", $listingKey);
+        if ($listingKey === '') {
+            return [];
+        }
+
+        $filter = rawurlencode("ListingKey eq '{$listingKey}'");
+
+        return [
+            'https://query.ampre.ca/odata/PropertyRooms?$filter=' . $filter . '&$orderby=Order asc&$top=40',
+        ];
+    }
+
+    /**
      * @return array<int, array<string, mixed>>
      */
     public static function fetchPropertyRoomsForDetail(string $listingKey): array
@@ -3718,16 +3739,7 @@ class TrebPropertyHelper
             return [];
         }
 
-        $urls = [
-            'https://query.ampre.ca/odata/PropertyRooms?'
-                . '$filter=' . rawurlencode("ListingKey eq '{$listingKey}'")
-                . '&$orderby=Order asc&$top=40',
-            'https://query.ampre.ca/odata/PropertyRooms?'
-                . '$filter=' . rawurlencode("ResourceRecordKey eq '{$listingKey}'")
-                . '&$orderby=Order asc&$top=40',
-        ];
-
-        foreach ($urls as $url) {
+        foreach (self::propertyRoomsUrls($listingKey) as $url) {
             try {
                 $payload = self::ampGetFresh($url, 12, 2);
             } catch (\Throwable $e) {
@@ -3871,16 +3883,7 @@ class TrebPropertyHelper
         }
 
         return Cache::remember($cacheKey, 3600, function () use ($listingKey) {
-            $urls = [
-                'https://query.ampre.ca/odata/PropertyRooms?'
-                    . "\$filter=ListingKey eq '{$listingKey}'"
-                    . '&$orderby=Order asc&$top=40',
-                'https://query.ampre.ca/odata/PropertyRooms?'
-                    . "\$filter=ResourceRecordKey eq '{$listingKey}'"
-                    . '&$orderby=Order asc&$top=40',
-            ];
-
-            foreach ($urls as $url) {
+            foreach (self::propertyRoomsUrls($listingKey) as $url) {
                 $payload = self::ampGet($url);
                 $rooms = $payload['value'] ?? [];
                 if ($rooms !== []) {

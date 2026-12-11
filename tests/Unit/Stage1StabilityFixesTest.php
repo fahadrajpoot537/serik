@@ -76,4 +76,73 @@ class Stage1StabilityFixesTest extends TestCase
         $this->assertSame([103], $result['kept_ids']);
         $this->assertSame(1, DB::table('jobs')->count());
     }
+
+    public function test_hygiene_does_not_delete_the_search_drain_or_an_in_flight_self_heal(): void
+    {
+        $now = time();
+        DB::table('jobs')->insert([
+            [
+                'id' => 1,
+                'queue' => 'search-index',
+                'payload' => json_encode([
+                    'displayName' => 'App\\Jobs\\SearchBatchJob',
+                    'maxTries' => 3,
+                    'timeout' => 300,
+                ]),
+                'attempts' => 3,
+                'reserved_at' => $now,
+                'available_at' => $now,
+                'created_at' => $now,
+            ],
+            [
+                'id' => 2,
+                'queue' => 'low',
+                'payload' => json_encode([
+                    'displayName' => 'App\\Jobs\\RunQueueSelfHealJob',
+                    'maxTries' => 1,
+                    'timeout' => 120,
+                ]),
+                'attempts' => 1,
+                'reserved_at' => $now,
+                'available_at' => $now,
+                'created_at' => $now,
+            ],
+            [
+                'id' => 3,
+                'queue' => 'low',
+                'payload' => json_encode([
+                    'displayName' => 'App\\Jobs\\RunQueueSelfHealJob',
+                    'maxTries' => 1,
+                    'timeout' => 120,
+                ]),
+                'attempts' => 2,
+                'reserved_at' => $now - 1000,
+                'available_at' => $now - 1000,
+                'created_at' => $now - 1000,
+            ],
+            [
+                'id' => 4,
+                'queue' => 'search-index',
+                'payload' => json_encode([
+                    'displayName' => 'App\\Jobs\\SearchBatchJob',
+                    'maxTries' => 3,
+                    'timeout' => 60,
+                ]),
+                'attempts' => 5,
+                'reserved_at' => $now - 10000,
+                'available_at' => $now - 10000,
+                'created_at' => $now - 10000,
+            ],
+        ]);
+
+        $removed = SerikQueueJobHygiene::purgeExceededAttempts(50);
+
+        $this->assertSame(1, $removed);
+        $this->assertNotNull(DB::table('jobs')->where('id', 1)->first());
+        $this->assertNotNull(DB::table('jobs')->where('id', 2)->first());
+        $this->assertNull(DB::table('jobs')->where('id', 3)->first());
+        $this->assertNotNull(DB::table('jobs')->where('id', 4)->first());
+        $this->assertSame('search-index', DB::table('jobs')->where('id', 1)->value('queue'));
+        $this->assertSame('low', DB::table('jobs')->where('id', 2)->value('queue'));
+    }
 }

@@ -86,11 +86,16 @@ final class SerikQueueJobHygiene
             ->whereNotNull('reserved_at')
             ->orderBy('id')
             ->limit($limit)
-            ->get(['id', 'payload', 'attempts']);
+            ->get(['id', 'queue', 'payload', 'attempts', 'reserved_at']);
 
         foreach ($rows as $row) {
             $payload = json_decode((string) $row->payload, true);
             if (! is_array($payload)) {
+                continue;
+            }
+
+            $display = (string) ($payload['displayName'] ?? '');
+            if (self::isSearchDrainJob($display)) {
                 continue;
             }
 
@@ -99,19 +104,39 @@ final class SerikQueueJobHygiene
                 continue;
             }
 
-            if ((int) $row->attempts >= $maxTries) {
-                DB::table('jobs')->where('id', (int) $row->id)->delete();
-                $removed++;
-                Log::warning('[SerikQueueJobHygiene] purged exceeded-attempts job', [
-                    'id' => (int) $row->id,
-                    'display' => $payload['displayName'] ?? null,
-                    'attempts' => (int) $row->attempts,
-                    'maxTries' => $maxTries,
-                ]);
+            // Laravel stores attempts == maxTries while the last try is reserved
+            // and running. tries=1 jobs (RunQueueSelfHealJob) were deleted in
+            // that state. Delete only a try that is already past the limit, or
+            // a reservation older than the job timeout.
+            $attempts = (int) $row->attempts;
+            $reservedAt = (int) $row->reserved_at;
+            $timeout = max(60, (int) ($payload['timeout'] ?? 90));
+            $stuck = $reservedAt > 0 && ($reservedAt + $timeout + 30) < time();
+            if ($attempts <= $maxTries && ! $stuck) {
+                continue;
             }
+
+            DB::table('jobs')->where('id', (int) $row->id)->delete();
+            $removed++;
+            Log::warning('[SerikQueueJobHygiene] purged exceeded-attempts job', [
+                'id' => (int) $row->id,
+                'queue' => (string) ($row->queue ?? ''),
+                'display' => $display,
+                'attempts' => $attempts,
+                'maxTries' => $maxTries,
+            ]);
         }
 
         return $removed;
+    }
+
+    /**
+     * SearchBatchJob is the drain. Deleting its reserved row does not stop the
+     * worker, and it must not be treated as a poison pill.
+     */
+    public static function isSearchDrainJob(string $displayName): bool
+    {
+        return str_contains($displayName, 'SearchBatchJob');
     }
 
     /**

@@ -28,6 +28,17 @@ class FeedGeoAndWarmQueueTest extends TestCase
         $this->assertLessThan(1.0, $elapsed);
     }
 
+    public function test_property_rooms_query_uses_listing_key_only(): void
+    {
+        $urls = TrebPropertyHelper::propertyRoomsUrls('X13158626');
+
+        $this->assertCount(1, $urls);
+        $this->assertStringContainsString('ListingKey', $urls[0]);
+        $this->assertStringContainsString('X13158626', $urls[0]);
+        $this->assertStringNotContainsString('ResourceRecordKey', $urls[0]);
+        $this->assertStringContainsString('/odata/PropertyRooms?', $urls[0]);
+    }
+
     public function test_property_feed_query_walks_the_primary_key(): void
     {
         $source = file_get_contents(base_path('platform/plugins/rss-feed/src/Http/Controllers/RssFeedController.php'));

@@ -4488,13 +4488,14 @@ class PropertyController extends BaseController
     public function communityIndex()
     {
         try {
-            @set_time_limit(45);
             $index = app(\Botble\RealEstate\Services\PropertySearchService::class)->getPublicCommunityIndex();
             if (! is_array($index)) {
                 $index = [];
             }
         } catch (\Throwable $e) {
-            report($e);
+            \Illuminate\Support\Facades\Log::error('[community-index] build failed', [
+                'error' => mb_substr($e->getMessage(), 0, 500),
+            ]);
             $index = [];
         }
 
