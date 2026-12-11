@@ -76,6 +76,26 @@ class WebConfigCacheControlTest extends TestCase
         $this->assertSame('true', (string) $compression['doStaticCompression']);
         $this->assertSame('true', (string) $compression['doDynamicCompression']);
 
+        $this->assertSame([], $xml->xpath('//scheme'));
+        $this->assertSame([], $xml->xpath('//serverRuntime'));
+        $this->assertStringNotContainsString('brotli.dll', $this->webConfig());
+
+        $dynamic = [];
+        foreach ($xml->xpath('/configuration/system.webServer/httpCompression/dynamicTypes/add') as $type) {
+            $dynamic[(string) $type['mimeType']] = (string) $type['enabled'];
+        }
+        $this->assertSame([
+            'text/html' => 'true',
+            'text/plain' => 'true',
+            'text/css' => 'true',
+            'application/javascript' => 'true',
+            'application/json' => 'true',
+            'application/xml' => 'true',
+            'image/svg+xml' => 'true',
+            '*/*' => 'false',
+        ], $dynamic);
+        $this->assertSame([], $xml->xpath('/configuration/system.webServer/httpCompression/staticTypes/add'));
+
         $headers = [];
         foreach ($xml->xpath('/configuration/system.webServer/httpProtocol/customHeaders/add') as $header) {
             $headers[(string) $header['name']] = (string) $header['value'];
