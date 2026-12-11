@@ -4839,7 +4839,10 @@ class TrebPropertyHelper
             return 'skipped';
         }
 
-        $existing = DB::table('re_properties')->where('external_id', $listingKey)->first();
+        $keeperId = \App\Support\PropertyExternalIdGate::keeperId($listingKey);
+        $existing = $keeperId
+            ? DB::table('re_properties')->where('id', $keeperId)->first()
+            : null;
         $changes = self::buildAmpResyncChanges($existing ?? (object) ['external_id' => $listingKey], $item);
 
         if ($dryRun) {
@@ -4924,7 +4927,9 @@ class TrebPropertyHelper
             $row['Basement'] = '';
         }
 
-        DB::table('re_properties')->insert($row);
+        $update = $changes;
+        unset($update['latitude'], $update['longitude'], $update['external_id'], $update['id'], $update['unique_id']);
+        \App\Support\PropertyExternalIdGate::updateOrInsert($listingKey, $row, $update);
         self::persistAmpSnapshot($listingKey, $item);
         self::clearListingHistoryCaches($listingKey);
 

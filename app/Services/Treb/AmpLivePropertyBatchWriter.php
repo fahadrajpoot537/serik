@@ -4,6 +4,7 @@ namespace App\Services\Treb;
 
 use App\Support\HomepageFeaturedCache;
 use App\Support\HomepageFragmentCache;
+use App\Support\PropertyExternalIdGate;
 use App\Support\PropertySearchSync;
 use App\Support\RealEstateCountCache;
 use App\Support\ShortcodeRenderCache;
@@ -21,7 +22,7 @@ use Throwable;
  * Batched AMP live-listing writer for SyncLive / importRecentModifiedAmpListings.
  *
  * Mirrors PropertyController::saveAmpPropertyItem field mapping, then uses
- * DB::table('re_properties')->upsert() like TrebArchiveImportService, and
+ * PropertyExternalIdGate so a missing unique index cannot insert a second row, and
  * re-applies Eloquent side effects (slugs, search sync, homepage cache bump,
  * local property-history snapshots) in batch form.
  */
@@ -106,12 +107,7 @@ final class AmpLivePropertyBatchWriter
         }
         $keys = array_values(array_unique($keys));
 
-        $existing = $keys === []
-            ? collect()
-            : DB::table('re_properties')
-                ->whereIn('external_id', $keys)
-                ->get()
-                ->keyBy(static fn (object $row): string => strtoupper((string) $row->external_id));
+        $existing = PropertyExternalIdGate::keeperRows($keys);
 
         $rows = [];
         $newKeys = [];
@@ -149,18 +145,15 @@ final class AmpLivePropertyBatchWriter
             return $result;
         }
 
-        $chunk = max(25, min(250, (int) config('serik.sync.upsert_chunk', 100)));
-
+        $idByKey = [];
         try {
-            DB::transaction(function () use ($rows, $chunk): void {
-                foreach (array_chunk(array_values($rows), $chunk) as $batch) {
-                    DB::table('re_properties')->upsert(
-                        $batch,
-                        ['external_id'],
-                        self::UPDATE_COLUMNS
-                    );
-                }
-            });
+            foreach ($rows as $key => $row) {
+                $idByKey[$key] = PropertyExternalIdGate::updateOrInsert(
+                    $key,
+                    $row,
+                    array_intersect_key($row, array_flip(self::UPDATE_COLUMNS))
+                );
+            }
         } catch (Throwable $e) {
             Log::error('[AmpLivePropertyBatchWriter] upsert failed', [
                 'error' => $e->getMessage(),
@@ -169,12 +162,6 @@ final class AmpLivePropertyBatchWriter
 
             throw $e;
         }
-
-        $idByKey = DB::table('re_properties')
-            ->whereIn('external_id', array_keys($rows))
-            ->pluck('id', 'external_id')
-            ->mapWithKeys(static fn ($id, $key) => [strtoupper((string) $key) => (int) $id])
-            ->all();
 
         foreach ($newKeys as $key) {
             $id = $idByKey[$key] ?? 0;

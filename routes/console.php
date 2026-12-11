@@ -3656,34 +3656,32 @@ Artisan::command('serik:repair-listing-history
             'CoveredSpaces' => 0,
         ];
 
-        $existing = DB::table('re_properties')->where('external_id', $key)->first();
+        $keeperId = \App\Support\PropertyExternalIdGate::keeperId($key);
         if ($dry) {
-            $this->line(($existing ? 'would_update' : 'would_import') . " {$key} {$status} {$start}→{$end} \${$price}");
+            $this->line(($keeperId ? 'would_update' : 'would_import') . " {$key} {$status} {$start}→{$end} \${$price}");
             continue;
         }
 
-        if ($existing) {
-            DB::table('re_properties')->where('id', $existing->id)->update($payload);
-            $propertyId = (int) $existing->id;
+        $propertyId = \App\Support\PropertyExternalIdGate::updateOrInsert($key, array_merge($payload, [
+            'external_id' => $key,
+            'unique_id' => strtoupper(substr(md5(uniqid((string) mt_rand(), true)), 0, 10)),
+            'author_id' => 1,
+            'author_type' => 'Botble\\ACL\\Models\\User',
+            'currency_id' => 1,
+            'period' => 'month',
+            'project_id' => 0,
+            'is_featured' => 0,
+            'featured_priority' => 0,
+            'auto_renew' => 0,
+            'never_expired' => 0,
+            'views' => 0,
+            'latitude' => 0,
+            'longitude' => 0,
+            'created_at' => $start . ' 00:00:00',
+        ]), $payload);
+        if ($keeperId) {
             $updated++;
         } else {
-            $propertyId = (int) DB::table('re_properties')->insertGetId(array_merge($payload, [
-                'external_id' => $key,
-                'unique_id' => strtoupper(substr(md5(uniqid((string) mt_rand(), true)), 0, 10)),
-                'author_id' => 1,
-                'author_type' => 'Botble\\ACL\\Models\\User',
-                'currency_id' => 1,
-                'period' => 'month',
-                'project_id' => 0,
-                'is_featured' => 0,
-                'featured_priority' => 0,
-                'auto_renew' => 0,
-                'never_expired' => 0,
-                'views' => 0,
-                'latitude' => 0,
-                'longitude' => 0,
-                'created_at' => $start . ' 00:00:00',
-            ]));
             $imported++;
         }
 

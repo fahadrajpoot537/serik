@@ -2,6 +2,7 @@
 
 namespace App\Services\Treb;
 
+use App\Support\PropertyExternalIdGate;
 use App\Support\PropertySearchSync;
 use Botble\RealEstate\Enums\ModerationStatusEnum;
 use Carbon\Carbon;
@@ -957,13 +958,7 @@ class TrebArchiveImportService
 
         $keys = array_keys($payloadByKey);
 
-        $existingRows = DB::table('re_properties')
-            ->whereIn('external_id', $keys)
-            ->get(array_values(array_unique(array_merge(
-                ['external_id'],
-                self::UPSERT_UPDATE_COLUMNS
-            ))))
-            ->keyBy(static fn (object $row): string => strtoupper((string) $row->external_id));
+        $existingRows = PropertyExternalIdGate::keeperRows($keys);
         $changedPayloadByKey = [];
         $searchKeys = [];
 
@@ -992,17 +987,15 @@ class TrebArchiveImportService
             \Botble\RealEstate\Supports\PropertyHistoryRecorder::$enabled = false;
         }
 
+        $writtenIds = [];
         try {
-            DB::transaction(function () use ($changedPayloadByKey): void {
-                $upsertChunk = max(50, min(500, (int) config('treb.archive.upsert_chunk', 250)));
-                foreach (array_chunk(array_values($changedPayloadByKey), $upsertChunk) as $chunk) {
-                    DB::table('re_properties')->upsert(
-                        $chunk,
-                        ['external_id'],
-                        self::UPSERT_UPDATE_COLUMNS
-                    );
-                }
-            });
+            foreach ($changedPayloadByKey as $key => $payload) {
+                $writtenIds[$key] = PropertyExternalIdGate::updateOrInsert(
+                    (string) $key,
+                    $payload,
+                    array_intersect_key($payload, array_flip(self::UPSERT_UPDATE_COLUMNS))
+                );
+            }
         } catch (Throwable $e) {
             Log::channel('treb_archive')->error('Archive bulk upsert failed', [
                 'error' => $e->getMessage(),
@@ -1017,7 +1010,14 @@ class TrebArchiveImportService
         }
 
         if (config('treb.archive.queue_search_index', true) && $searchKeys !== []) {
-            $this->queueSearchForKeys($searchKeys);
+            $ids = [];
+            foreach ($searchKeys as $key) {
+                $id = (int) ($writtenIds[$key] ?? 0);
+                if ($id > 0) {
+                    $ids[] = $id;
+                }
+            }
+            $this->queueSearchIds($ids);
         }
 
         return [$imported, $updated, $skipped, $duplicates];
@@ -1078,32 +1078,22 @@ class TrebArchiveImportService
     }
 
     /**
-     * @param  list<string>  $keys
+     * Index the keeper ids only. A pluck by external_id would also queue duplicate rows.
+     *
+     * @param  list<int>  $ids
      */
-    private function queueSearchForKeys(array $keys): void
+    private function queueSearchIds(array $ids): void
     {
-        if ($keys === []) {
+        if ($ids === []) {
             return;
         }
 
         try {
-            $ids = DB::table('re_properties')
-                ->whereIn('external_id', $keys)
-                ->pluck('id')
-                ->map(static fn ($id): int => (int) $id)
-                ->filter(static fn (int $id): bool => $id > 0)
-                ->values()
-                ->all();
-
-            if ($ids === []) {
-                return;
-            }
-
             app(PropertySearchSync::class)->scheduleMany($ids);
         } catch (Throwable $e) {
             Log::channel('treb_archive')->warning('Archive search queue schedule failed', [
                 'error' => $e->getMessage(),
-                'keys' => count($keys),
+                'ids' => count($ids),
             ]);
         }
     }

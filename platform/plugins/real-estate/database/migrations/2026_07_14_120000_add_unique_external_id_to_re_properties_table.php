@@ -5,12 +5,13 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 /**
- * Guarantees that each TREB ListingKey (external_id) can exist only once.
+ * Intentionally a no-op.
  *
- * The 2026-05-01 double-import created 372 exact-duplicate rows because there
- * was no unique constraint on external_id. Those duplicates were removed; this
- * migration installs the constraint so the situation can never recur, no matter
- * how many import/cron jobs run concurrently.
+ * The first version of this migration deleted duplicate external_id rows and
+ * added a unique index. Live still has those duplicates and only the non-unique
+ * index idx_external_id. Running the delete would drop listing URLs.
+ * Imports now update the keeper row without a unique index. Adding the index
+ * is a separate step after the duplicates are redirected and removed.
  */
 return new class extends Migration
 {
@@ -26,44 +27,7 @@ return new class extends Migration
 
     public function up(): void
     {
-        // Defensive: collapse any remaining duplicates so the unique index can be built.
-        $groups = DB::select("
-            SELECT external_id
-            FROM re_properties
-            WHERE external_id IS NOT NULL AND external_id <> ''
-            GROUP BY external_id HAVING COUNT(*) > 1
-        ");
-
-        foreach ($groups as $g) {
-            $ids = DB::table('re_properties')
-                ->where('external_id', $g->external_id)
-                ->orderByRaw('(latitude IS NOT NULL AND latitude <> 0) DESC')
-                ->orderBy('updated_at', 'desc')
-                ->orderBy('id')
-                ->pluck('id')
-                ->all();
-
-            $keeper = array_shift($ids);
-            if ($ids) {
-                if (Schema::hasTable('re_property_history')) {
-                    DB::table('re_property_history')->whereIn('property_id', $ids)->update(['property_id' => $keeper]);
-                }
-                DB::table('re_properties')->whereIn('id', $ids)->delete();
-            }
-        }
-
-        Schema::table('re_properties', function ($table) {
-            if (! $this->indexExists('re_properties_external_id_unique')) {
-                $table->unique('external_id', 're_properties_external_id_unique');
-            }
-        });
-
-        // Drop the now-redundant non-unique index (unique index covers lookups).
-        if ($this->indexExists('re_properties_external_id_index')) {
-            Schema::table('re_properties', function ($table) {
-                $table->dropIndex('re_properties_external_id_index');
-            });
-        }
+        // Do not delete rows and do not add re_properties_external_id_unique here.
     }
 
     public function down(): void

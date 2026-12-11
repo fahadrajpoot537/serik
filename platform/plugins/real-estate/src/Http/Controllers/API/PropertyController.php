@@ -25,6 +25,7 @@ use Carbon\Carbon;
 use Illuminate\Support\Facades\Log;
 use Theme\homzen\Supports\TrebPropertyHelper;
 use App\Jobs\SyncPropertyHistoryJob;
+use App\Support\PropertyExternalIdGate;
 use Botble\Theme\Facades\Theme;
 
 use Illuminate\Support\Facades\Validator;
@@ -192,8 +193,8 @@ class PropertyController extends BaseController
 
             // dd($mediaUrl);
 
-            $property = Property::firstOrCreate(
-                ['external_id' => $item['ListingKey']],
+            $property = PropertyExternalIdGate::firstOrCreate(
+                (string) $item['ListingKey'],
                 [
                     'unique_id' => $this->generateUniqueId(),
 
@@ -345,8 +346,8 @@ class PropertyController extends BaseController
 
                 // dd($mediaUrl);
 
-                $property = Property::firstOrCreate(
-                    ['external_id' => $item['ListingKey']],
+                $property = PropertyExternalIdGate::firstOrCreate(
+                    (string) $item['ListingKey'],
                     [
                         'unique_id' => $this->generateUniqueId(),
 
@@ -651,7 +652,10 @@ class PropertyController extends BaseController
             return 'skipped';
         }
 
-        $listingkey = $item['ListingKey'];
+        $listingkey = PropertyExternalIdGate::normalize((string) $item['ListingKey']);
+        if ($listingkey === '') {
+            return 'skipped';
+        }
 
         $mediaUrl = !empty($item['Media']) ? ($item['Media'][0]['MediaURL'] ?? null) : null;
         $contractDate = $this->parseAmpDateValue($item['ListingContractDate'] ?? $item['OriginalEntryTimestamp'] ?? null);
@@ -660,7 +664,9 @@ class PropertyController extends BaseController
         $closeDate = $this->parseAmpDateValue($item['CloseDate'] ?? null);
         $soldDate = $purchaseDate ?? $closeDate ?? $modifiedDate;
 
-        $property = Property::firstOrNew(['external_id' => $listingkey]);
+        PropertyExternalIdGate::lock($listingkey);
+        try {
+        $property = PropertyExternalIdGate::findOrNew($listingkey);
         $isNew = ! $property->exists;
 
         if ($isNew) {
@@ -808,6 +814,9 @@ class PropertyController extends BaseController
         }
 
         return 'updated';
+        } finally {
+            PropertyExternalIdGate::unlock($listingkey);
+        }
     }
 
     /**
@@ -1883,19 +1892,24 @@ class PropertyController extends BaseController
                 if (empty($item['ListingKey']))
                     continue;
 
-                // Only store required fields
-                Property::updateOrCreate(
-                    ['external_id' => $item['ListingKey']],
-                    [
-                        'name' => $item['UnparsedAddress'] ?? null,
-                        'location' => $item['UnparsedAddress'] ?? null,
-                        'zip_code' => $item['PostalCode'] ?? null,
-                        'status' => ($item['StandardStatus'] ?? '') === 'Active' ? 'selling' : 'draft',
-                        'moderation_status' => 'approved',
-                        'type' => $item['PropertySubType'] ?? 'sell',
-                        'latitude' => 0,
-                        'longitude' => 0,
-                    ]
+                // Only store required fields. Lock so two workers cannot both insert,
+                // and do not reset coordinates on a row that already exists.
+                $listingKey = PropertyExternalIdGate::normalize((string) $item['ListingKey']);
+                if ($listingKey === '') {
+                    continue;
+                }
+                $fields = [
+                    'name' => $item['UnparsedAddress'] ?? null,
+                    'location' => $item['UnparsedAddress'] ?? null,
+                    'zip_code' => $item['PostalCode'] ?? null,
+                    'status' => ($item['StandardStatus'] ?? '') === 'Active' ? 'selling' : 'draft',
+                    'moderation_status' => 'approved',
+                    'type' => $item['PropertySubType'] ?? 'sell',
+                ];
+                PropertyExternalIdGate::updateOrInsert(
+                    $listingKey,
+                    array_merge($fields, ['latitude' => 0, 'longitude' => 0]),
+                    $fields
                 );
             }
 
@@ -5720,7 +5734,9 @@ class PropertyController extends BaseController
                     $closeDate = $this->parseAmpSoldDateValue($item['CloseDate'] ?? null);
                     $soldDate = $modifiedDate ?? $purchaseDate ?? $closeDate;
 
-                    $property = Property::firstOrNew(['external_id' => $listingKey]);
+                    PropertyExternalIdGate::lock($listingKey);
+                    try {
+                    $property = PropertyExternalIdGate::findOrNew($listingKey);
                     $isNew = ! $property->exists;
 
                     if ($isNew) {
@@ -5769,6 +5785,9 @@ class PropertyController extends BaseController
                         $imported++;
                     } else {
                         $updated++;
+                    }
+                    } finally {
+                        PropertyExternalIdGate::unlock($listingKey);
                     }
                 }
 
@@ -6046,16 +6065,12 @@ class PropertyController extends BaseController
 
         $lookupStart = microtime(true);
 
-        if ($existing === null) {
-            $existing = Property::query()
-                ->where('external_id', $listingKey)
-                ->first();
-        }
+        PropertyExternalIdGate::lock($listingKey);
+        try {
+        $property = PropertyExternalIdGate::findOrNew($listingKey);
+        $isNew = ! $property->exists;
 
         $this->logPersistQueryTiming('lookup', $listingKey, microtime(true) - $lookupStart);
-
-        $isNew = $existing === null;
-        $property = $existing ?? new Property(['external_id' => $listingKey]);
 
         if ($isNew) {
             $property->unique_id = $this->generateUniqueId();
@@ -6172,6 +6187,9 @@ class PropertyController extends BaseController
             'needs_geocode' => (float) ($property->latitude ?? 0) === 0.0 && ! empty($property->location),
             'property_id' => (int) $property->id,
         ];
+        } finally {
+            PropertyExternalIdGate::unlock($listingKey);
+        }
     }
 
     /**

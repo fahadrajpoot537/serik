@@ -5,6 +5,7 @@ namespace Tests\Unit;
 use App\Services\Treb\AmpLivePropertyBatchWriter;
 use App\Support\PropertySearchSync;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -15,6 +16,10 @@ class AmpLivePropertyBatchWriterTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+
+        // write() schedules SearchBatchJob. The sync test queue would run it
+        // and wait on Meilisearch. This test only checks the property rows.
+        Bus::fake();
 
         Schema::dropIfExists('re_property_history');
         Schema::dropIfExists('re_properties');
@@ -221,5 +226,70 @@ class AmpLivePropertyBatchWriterTest extends TestCase
         $this->assertSame(850000.0, $row['price']);
         $this->assertSame('selling', $row['status']);
         $this->assertSame(0.0, $row['latitude']);
+    }
+
+    public function test_batch_updates_the_keeper_and_does_not_insert_when_external_id_is_not_unique(): void
+    {
+        Schema::table('re_properties', function (Blueprint $table): void {
+            $table->dropUnique(['external_id']);
+        });
+
+        $row = [
+            'unique_id' => 'ABCDEFGHJK',
+            'author_id' => 1,
+            'author_type' => 'Botble\ACL\Models\User',
+            'name' => 'Old Address',
+            'PropertySubType' => 'Condo Apartment',
+            'location' => 'Old Address',
+            'price' => 500000,
+            'MlsStatus' => 'Active',
+            'TransactionType' => 'For Sale',
+            'views' => 7,
+            'moderation_status' => 'approved',
+            'status' => 'selling',
+            'created_at' => '2026-01-01 00:00:00',
+        ];
+        DB::table('re_properties')->insert(array_merge($row, [
+            'external_id' => 'W10000001',
+            'latitude' => 43.65,
+            'longitude' => -79.38,
+            'updated_at' => '2026-01-01 00:00:00',
+        ]));
+        DB::table('re_properties')->insert(array_merge($row, [
+            'external_id' => 'W10000001',
+            'name' => 'Duplicate',
+            'latitude' => 0,
+            'longitude' => 0,
+            'updated_at' => '2026-08-01 00:00:00',
+        ]));
+
+        $writer = new AmpLivePropertyBatchWriter(new PropertySearchSync());
+        $result = $writer->write([[
+            'ListingKey' => 'W10000001',
+            'UnparsedAddress' => '123 King St W, Toronto, ON',
+            'PropertySubType' => 'Condo Apartment',
+            'PublicRemarks' => 'Updated remarks',
+            'PrivateRemarks' => '',
+            'BedroomsTotal' => 2,
+            'BathroomsTotalInteger' => 2,
+            'ListPrice' => 625000,
+            'StandardStatus' => 'Active',
+            'TransactionType' => 'For Sale',
+            'MlsStatus' => 'Active',
+            'PostalCode' => 'M5H1A1',
+            'ModificationTimestamp' => '2026-09-01T12:00:00Z',
+            'ListingContractDate' => '2026-01-01T00:00:00Z',
+        ]]);
+
+        $this->assertSame(0, $result['created']);
+        $this->assertSame(1, $result['updated']);
+        $this->assertSame(2, DB::table('re_properties')->where('external_id', 'W10000001')->count());
+
+        $keeper = DB::table('re_properties')->where('external_id', 'W10000001')->where('latitude', '!=', 0)->first();
+        $this->assertSame('123 King St W, Toronto, ON', $keeper->name);
+        $this->assertEquals(43.65, (float) $keeper->latitude);
+
+        $copy = DB::table('re_properties')->where('external_id', 'W10000001')->where('latitude', 0)->first();
+        $this->assertSame('Duplicate', $copy->name);
     }
 }
