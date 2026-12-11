@@ -6,6 +6,7 @@ use Botble\Base\Facades\BaseHelper;
 use Botble\Blog\Models\Post;
 use Botble\JobBoard\Models\Job;
 use Botble\Media\Facades\RvMedia;
+use Botble\RealEstate\Models\Property;
 use Botble\RealEstate\Repositories\Interfaces\ProjectInterface;
 use Botble\RealEstate\Repositories\Interfaces\PropertyInterface;
 use Botble\RssFeed\Facades\RssFeed;
@@ -109,22 +110,29 @@ class RssFeedController extends PublicController
 
                 $label = trans('plugins/rss-feed::rss-feed.properties');
 
-                $data = app(PropertyInterface::class)->getProperties([], [
-                    'take' => 20,
-                    'with' => ['slugable', 'categories', 'author'],
-                ]);
+                // getProperties() sorts featured rows with a CASE expression.
+                // That filesorts the whole MLS table. This feed is not a browse
+                // page, so it was paying that sort, then get_headers() on each image.
+                $data = Property::query()
+                    ->active()
+                    ->residential()
+                    ->orderByDesc('re_properties.id')
+                    ->limit(20)
+                    ->with(['slugable', 'categories', 'author'])
+                    ->get();
 
                 foreach ($data as $item) {
                     $imageURL = RvMedia::getImageUrl($item->image, null, false, RvMedia::getDefaultImage());
+                    $summary = BaseHelper::clean(mb_substr(strip_tags((string) $item->description), 0, 400));
 
                     $feedItem = FeedItem::create()
                         ->id($item->id)
                         ->title(BaseHelper::clean($item->name))
-                        ->summary(BaseHelper::clean($item->description))
+                        ->summary($summary)
                         ->updated($item->updated_at)
                         ->enclosure($imageURL)
-                        ->enclosureType(RvMedia::getMimeType(RvMedia::getRealPath($item->image ?: RvMedia::getDefaultImage())))
-                        ->enclosureLength(RssFeed::remoteFilesize($imageURL))
+                        ->enclosureType('image/jpeg')
+                        ->enclosureLength(0)
                         ->category((string) $item->category->name)
                         ->link((string) $item->url);
 

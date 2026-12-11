@@ -26,6 +26,16 @@ class GeoBlockMiddleware
             return $next($request);
         }
 
+        // A country that is not cached yet must not wait on ip-api / ipapi / ipinfo.
+        if (! VisitorCountry::hasCachedDecision($request)) {
+            $ip = VisitorCountry::clientIp($request);
+            if (is_string($ip) && $ip !== '') {
+                VisitorCountry::scheduleLookup($ip);
+            }
+
+            return $next($request);
+        }
+
         $country = VisitorCountry::resolve($request);
         $allowed = array_map('strtoupper', (array) config('serik.geo_block.allowed_countries', ['US', 'CA', 'PK']));
 

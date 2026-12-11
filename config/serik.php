@@ -14,8 +14,10 @@ return [
         'images' => env('SERIK_QUEUE_IMAGES', 'images'),
         'imports' => env('SERIK_QUEUE_IMPORTS', 'imports'),
         'low' => env('SERIK_QUEUE_LOW', 'low'),
-        // BC: SearchBatchJob still uses `search` (default physical name: low).
-        'search' => env('SERIK_QUEUE_SEARCH', 'low'),
+        // SearchBatchJob. The low worker listens to search-index, then low.
+        // Default was `low`, so AMP warm closures shared that FIFO lane and
+        // SearchBatchJob yielded behind them. search-index runs first.
+        'search' => env('SERIK_QUEUE_SEARCH', 'search-index'),
         // Dedicated search-index lane (opt-in via SERIK_QUEUE_SEARCH=search-index).
         'search_index' => env('SERIK_QUEUE_SEARCH_INDEX', 'search-index'),
         'cache_refresh' => env('SERIK_QUEUE_CACHE_REFRESH', 'cache-refresh'),

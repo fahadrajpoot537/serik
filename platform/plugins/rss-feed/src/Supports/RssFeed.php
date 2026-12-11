@@ -5,7 +5,6 @@ namespace Botble\RssFeed\Supports;
 use Botble\Base\Facades\Html;
 use Botble\Language\Facades\Language;
 use Botble\RssFeed\Feed;
-use Exception;
 use Illuminate\Support\Collection;
 
 class RssFeed
@@ -52,20 +51,9 @@ class RssFeed
 
     public function remoteFilesize(string $url): int
     {
-        if (! $url) {
-            return 0;
-        }
-
-        try {
-            $data = get_headers($url, true);
-
-            if (isset($data['Content-Length'])) {
-                return (int) $data['Content-Length'];
-            }
-        } catch (Exception) {
-            return 0;
-        }
-
+        // get_headers() uses default_socket_timeout (often 60s) per URL.
+        // /feed/properties did this for every image and IIS closed the request
+        // at 70–97s with HTTP 500. Enclosure length is optional.
         return 0;
     }
 }

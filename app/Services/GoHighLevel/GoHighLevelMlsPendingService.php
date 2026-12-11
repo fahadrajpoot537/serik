@@ -65,11 +65,35 @@ class GoHighLevelMlsPendingService
                     ->first();
             }
 
-            if ($existing && $existing->status === GhlMlsSyncTask::STATUS_UNRESOLVED) {
-                $mapper = app(GoHighLevelShowingFieldMapper::class);
-                if (! $mapper->hasLocalProperty($mlsNumber)) {
-                    return $existing;
+            $mapper = app(GoHighLevelShowingFieldMapper::class);
+            if (
+                $existing
+                && $mapper->isUnresolvedMiss($mlsNumber, $existing->last_error, $existing->status)
+            ) {
+                if ($existing->status !== GhlMlsSyncTask::STATUS_UNRESOLVED) {
+                    $existing->status = GhlMlsSyncTask::STATUS_UNRESOLVED;
+                    $existing->last_error = 'Property not found for MLS ' . $mlsNumber;
+                    $existing->save();
                 }
+
+                return $existing->fresh() ?? $existing;
+            }
+
+            if (! $existing && $mapper->isUnresolvedMiss($mlsNumber, null, null)) {
+                $task = GhlMlsSyncTask::query()->create([
+                    'contact_id' => $contactId,
+                    'mls_number' => $mlsNumber,
+                    'showing_record_id' => $showingRecordId,
+                    'location_id' => $locationId,
+                    'status' => GhlMlsSyncTask::STATUS_UNRESOLVED,
+                    'external_key' => $externalKey,
+                    'attempts' => 0,
+                    'last_error' => 'Property not found for MLS ' . $mlsNumber,
+                    'source_payload' => $payload !== [] ? $payload : null,
+                    'queued_at' => now(),
+                ]);
+
+                return $task;
             }
 
             if ($existing) {
@@ -134,6 +158,11 @@ class GoHighLevelMlsPendingService
      */
     public function dispatchSyncJob(GhlMlsSyncTask $task): void
     {
+        $mapper = app(GoHighLevelShowingFieldMapper::class);
+        if ($mapper->isUnresolvedMiss((string) $task->mls_number, $task->last_error, $task->status)) {
+            return;
+        }
+
         ProcessGhlMlsSyncTaskJob::dispatch((int) $task->id)
             ->onQueue(SerikQueue::ghl());
     }

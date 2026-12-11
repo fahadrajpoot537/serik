@@ -31,7 +31,7 @@ final class VisitorCountry
             return null;
         }
 
-        $cacheKey = 'geoip_country_v2_' . md5($ip);
+        $cacheKey = self::cacheKey($ip);
         $cached = Cache::get($cacheKey);
         if (is_string($cached) && $cached !== '') {
             return $cached;
@@ -40,28 +40,63 @@ final class VisitorCountry
             return null;
         }
 
-        $lock = Cache::lock('geoip_country_lock_' . md5($ip), 12);
-        try {
-            $lock->block(3);
-            $cached = Cache::get($cacheKey);
-            if (is_string($cached) && $cached !== '') {
-                return $cached;
+        // No HTTP and no lock on the web request. A miss is allowed once;
+        // the worker fills the cache for the next request.
+        self::scheduleLookup($ip);
+
+        return null;
+    }
+
+    public static function hasCachedDecision(Request $request): bool
+    {
+        $headerCountry = $request->header('CF-IPCountry')
+            ?: ($request->server('HTTP_CF_IPCOUNTRY') ?: null);
+        if (is_string($headerCountry) && $headerCountry !== '') {
+            $code = strtoupper(trim($headerCountry));
+            if (! in_array($code, ['XX', 'T1', ''], true)) {
+                return true;
             }
-            if ($cached === '') {
-                return null;
-            }
-
-            $value = self::lookupIp($ip);
-            Cache::put($cacheKey, $value ?? '', 86400);
-
-            return $value;
-        } catch (\Throwable) {
-            $cached = Cache::get($cacheKey);
-
-            return is_string($cached) && $cached !== '' ? $cached : null;
-        } finally {
-            optional($lock)->release();
         }
+
+        $ip = self::clientIp($request);
+        if ($ip === null || self::isLocalOrPrivateIp($ip)) {
+            return true;
+        }
+
+        return Cache::has(self::cacheKey($ip));
+    }
+
+    public static function scheduleLookup(string $ip): void
+    {
+        if ($ip === '' || self::isLocalOrPrivateIp($ip)) {
+            return;
+        }
+
+        try {
+            if (! Cache::add('geoip_country_pending_' . md5($ip), 1, 120)) {
+                return;
+            }
+        } catch (\Throwable) {
+            return;
+        }
+
+        try {
+            dispatch(static function () use ($ip): void {
+                try {
+                    $value = VisitorCountry::lookupIp($ip);
+                    Cache::put(VisitorCountry::cacheKey($ip), $value ?? '', 86400);
+                } catch (\Throwable) {
+                    // The next request may try again after the pending key expires.
+                }
+            })->onQueue(\App\Support\SerikQueue::low());
+        } catch (\Throwable) {
+            // The page still renders. The lookup is optional until it is cached.
+        }
+    }
+
+    public static function cacheKey(string $ip): string
+    {
+        return 'geoip_country_v2_' . md5($ip);
     }
 
     public static function clientIp(Request $request): ?string
@@ -102,7 +137,7 @@ final class VisitorCountry
     /**
      * @return string|null
      */
-    private static function lookupIp(string $ip): ?string
+    public static function lookupIp(string $ip): ?string
     {
         try {
             $response = Http::timeout(2.5)->get('http://ip-api.com/json/' . $ip, [

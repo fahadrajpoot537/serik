@@ -51,14 +51,14 @@ final class SerikQueue
     }
 
     /**
-     * Physical queue used by SearchBatchJob today.
-     * Default remains `low` for backward compatibility unless SERIK_QUEUE_SEARCH is set.
+     * Physical queue used by SearchBatchJob.
+     * Default is search-index, which the low worker consumes before `low`.
      */
     public static function search(): string
     {
         $q = config('serik.queues.search');
 
-        return (is_string($q) && $q !== '') ? $q : self::low();
+        return (is_string($q) && $q !== '') ? $q : self::searchIndex();
     }
 
     /**

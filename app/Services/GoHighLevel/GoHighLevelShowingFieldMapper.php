@@ -4,6 +4,7 @@ namespace App\Services\GoHighLevel;
 
 use Carbon\Carbon;
 use App\Support\SerikCache;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 use Theme\homzen\Supports\TrebPropertyHelper;
 
@@ -29,6 +30,10 @@ class GoHighLevelShowingFieldMapper
             throw new \InvalidArgumentException('MLS number is empty.');
         }
 
+        if ($this->hasPermanentMiss($mls) && ! $this->hasLocalProperty($mls)) {
+            throw new GoHighLevelPermanentException('Property not found for MLS ' . $mls);
+        }
+
         $local = $this->recordFromLocalDatabase($mls);
         $remote = TrebPropertyHelper::fetchPropertyRecord($mls)
             ?: TrebPropertyHelper::fetchPropertyRecordRaw($mls)
@@ -41,6 +46,7 @@ class GoHighLevelShowingFieldMapper
         } elseif (is_array($remote) && $remote !== []) {
             $record = $remote;
         } else {
+            $this->rememberPermanentMiss($mls);
             throw new GoHighLevelPermanentException('Property not found for MLS ' . $mls);
         }
 
@@ -646,6 +652,49 @@ class GoHighLevelShowingFieldMapper
         $value = preg_replace('/[^a-z0-9]+/', '', $value) ?? '';
 
         return $value;
+    }
+
+    public function permanentMissKey(string $mls): string
+    {
+        return 'ghl:mls-permanent-miss:' . strtoupper(trim($mls));
+    }
+
+    public function hasPermanentMiss(string $mls): bool
+    {
+        return Cache::get($this->permanentMissKey($mls)) === 1;
+    }
+
+    public function rememberPermanentMiss(string $mls): void
+    {
+        $mls = strtoupper(trim($mls));
+        if ($mls === '') {
+            return;
+        }
+
+        Cache::put($this->permanentMissKey($mls), 1, now()->addDays(7));
+    }
+
+    public function forgetPermanentMiss(string $mls): void
+    {
+        Cache::forget($this->permanentMissKey($mls));
+    }
+
+    /**
+     * True when this MLS already failed lookup and is still absent locally.
+     * A later import clears the memory and the showing can sync.
+     */
+    public function isUnresolvedMiss(string $mls, ?string $lastError, ?string $status): bool
+    {
+        $mls = strtoupper(trim($mls));
+        if ($mls !== '' && $this->hasLocalProperty($mls)) {
+            $this->forgetPermanentMiss($mls);
+
+            return false;
+        }
+
+        return $status === \App\Models\GhlMlsSyncTask::STATUS_UNRESOLVED
+            || ($mls !== '' && $this->hasPermanentMiss($mls))
+            || str_starts_with((string) $lastError, 'Property not found for MLS ');
     }
 
     /**

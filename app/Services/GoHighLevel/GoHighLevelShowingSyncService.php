@@ -30,10 +30,7 @@ class GoHighLevelShowingSyncService
             throw new \RuntimeException('GHL MLS sync is disabled.');
         }
 
-        if (
-            $task->status === GhlMlsSyncTask::STATUS_UNRESOLVED
-            && ! app(GoHighLevelShowingFieldMapper::class)->hasLocalProperty((string) $task->mls_number)
-        ) {
+        if ($this->keepKnownMiss($task)) {
             return $task;
         }
 
@@ -444,10 +441,45 @@ class GoHighLevelShowingSyncService
         return $contactId;
     }
 
+    /**
+     * A known MLS miss must not call AMP again or be logged again.
+     * The poll and the GHL webhook both re-enter this method every few minutes.
+     */
+    public function keepKnownMiss(GhlMlsSyncTask $task): bool
+    {
+        $mapper = app(GoHighLevelShowingFieldMapper::class);
+        $mls = strtoupper(trim((string) $task->mls_number));
+        if (! $mapper->isUnresolvedMiss($mls, $task->last_error, $task->status)) {
+            return false;
+        }
+
+        $dirty = false;
+        if ($task->status !== GhlMlsSyncTask::STATUS_UNRESOLVED) {
+            $task->status = GhlMlsSyncTask::STATUS_UNRESOLVED;
+            $dirty = true;
+        }
+        $message = 'Property not found for MLS ' . $mls;
+        if ($mls !== '' && ! str_starts_with((string) $task->last_error, 'Property not found for MLS ')) {
+            $task->last_error = $message;
+            $dirty = true;
+        }
+        if ($dirty) {
+            $task->save();
+        }
+        if ($mls !== '') {
+            $mapper->rememberPermanentMiss($mls);
+        }
+
+        return true;
+    }
+
     public function markFailed(GhlMlsSyncTask $task, \Throwable $e): void
     {
         $unresolved = $e instanceof GoHighLevelPermanentException
             && str_starts_with($e->getMessage(), 'Property not found for MLS ');
+        if ($unresolved) {
+            app(GoHighLevelShowingFieldMapper::class)->rememberPermanentMiss((string) $task->mls_number);
+        }
         $alreadyUnresolved = $unresolved
             && $task->status === GhlMlsSyncTask::STATUS_UNRESOLVED;
 

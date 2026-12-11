@@ -2812,6 +2812,16 @@ class TrebPropertyHelper
         }
         self::$scheduledThinHydrates[$listingKey] = true;
 
+        // The static flag dies with the PHP request. Without this, every
+        // property-page view queued another copy onto `low`.
+        try {
+            if (! Cache::add('serik:thin-hydrate:' . $listingKey, 1, 900)) {
+                return;
+            }
+        } catch (\Throwable) {
+            return;
+        }
+
         $runner = static function () use ($listingKey): void {
             try {
                 $cached = Cache::get('treb_property_record_raw_v1_' . $listingKey);
@@ -3154,7 +3164,7 @@ class TrebPropertyHelper
 
     protected static function schedulePriceChangesWarm(string $listingKey, ?array $local, string $cacheKey): void
     {
-        if (! Cache::add('serik:price-warm:' . $listingKey, 1, 180)) {
+        if (! Cache::add('serik:price-warm:' . $listingKey, 1, 900)) {
             return;
         }
 
@@ -3519,7 +3529,7 @@ class TrebPropertyHelper
         ?array $ampRecord,
         string $cacheKey
     ): void {
-        if (! Cache::add('serik:history-warm:' . md5($cacheKey), 1, 180)) {
+        if (! Cache::add('serik:history-warm:' . md5($cacheKey), 1, 900)) {
             return;
         }
 

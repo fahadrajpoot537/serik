@@ -99,9 +99,22 @@ class ProcessGhlMlsSyncTaskJob implements ShouldQueue, ShouldBeUniqueUntilProces
                 'message' => $e->getMessage(),
             ]);
 
-            // Fail the job immediately — do not burn tries on known-invalid payloads.
+            // $this->fail() writes the exception to laravel.log. A missing MLS is
+            // remembered on the task; failing the job made that line repeat on
+            // every webhook and every poll.
+            if (str_starts_with($e->getMessage(), 'Property not found for MLS ')) {
+                return;
+            }
+
             $this->fail($e);
         } catch (Throwable $e) {
+            if (str_starts_with($e->getMessage(), 'Property not found for MLS ')) {
+                $task->refresh();
+                $sync->markFailed($task, new GoHighLevelPermanentException($e->getMessage()));
+
+                return;
+            }
+
             // Keep task retryable until final failed() — do not permanently mark FAILED mid-retry.
             $task->refresh();
             if ($task->status !== GhlMlsSyncTask::STATUS_COMPLETED) {

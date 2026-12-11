@@ -175,8 +175,9 @@ class SearchBatchJob implements ShouldQueue, ShouldBeUniqueUntilProcessing
     }
 
     /**
-     * Jobs already waiting on this queue, excluding SearchBatchJob itself.
-     * The row reserved for the running job stays out of the count.
+     * Other jobs waiting on the low lane. SearchBatchJob itself runs on
+     * search-index, which this worker handles first. Counting `low` is what
+     * lets a busy warm/import lane pause the next search slice.
      */
     private function otherJobsWaiting(): int
     {
@@ -185,12 +186,8 @@ class SearchBatchJob implements ShouldQueue, ShouldBeUniqueUntilProcessing
                 return 0;
             }
 
-            $queue = is_string($this->queue) && $this->queue !== ''
-                ? $this->queue
-                : SerikQueue::search();
-
             return (int) DB::table('jobs')
-                ->where('queue', $queue)
+                ->where('queue', SerikQueue::low())
                 ->where('payload', 'not like', '%SearchBatchJob%')
                 ->where('available_at', '<=', time())
                 ->whereNull('reserved_at')

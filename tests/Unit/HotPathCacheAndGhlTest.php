@@ -121,6 +121,12 @@ class HotPathCacheAndGhlTest extends TestCase
 
         $mapper = Mockery::mock(GoHighLevelShowingFieldMapper::class);
         $mapper->shouldReceive('hasLocalProperty')->andReturn(false);
+        $mapper->shouldReceive('isUnresolvedMiss')->andReturnUsing(
+            function (string $mls, ?string $lastError, ?string $status): bool {
+                return $status === GhlMlsSyncTask::STATUS_UNRESOLVED
+                    || str_starts_with((string) $lastError, 'Property not found for MLS ');
+            }
+        );
         $this->app->instance(GoHighLevelShowingFieldMapper::class, $mapper);
 
         $pending = app(GoHighLevelMlsPendingService::class);
@@ -166,6 +172,54 @@ class HotPathCacheAndGhlTest extends TestCase
         $this->assertSame(GhlMlsSyncTask::STATUS_UNRESOLVED, $fresh->status);
         $this->assertSame('C13751240', $fresh->mapped_fields['mls_number']);
         $this->assertSame('showing-2', $fresh->showing_record_id);
+    }
+
+    public function test_poll_and_webhook_do_not_retry_a_missing_mls(): void
+    {
+        $this->makeTaskTable();
+        config(['gohighlevel.mls_sync.enabled' => true]);
+
+        $http = Mockery::mock(GoHighLevelHttpClient::class);
+        $http->shouldReceive('enabled')->andReturn(true);
+        $mapper = Mockery::mock(GoHighLevelShowingObjectMapper::class);
+        $mapper->shouldReceive('mapFromMls')
+            ->once()
+            ->andThrow(new GoHighLevelPermanentException('Property not found for MLS X2789356'));
+        $sync = new GoHighLevelShowingSyncService(
+            $http,
+            $mapper,
+            Mockery::mock(GoHighLevelShowingObjectRepository::class),
+        );
+        $pending = app(GoHighLevelMlsPendingService::class);
+
+        $task = $pending->enqueue('', 'X2789356', null, [], 'rec-x2789356');
+        try {
+            $sync->processTask($task);
+        } catch (GoHighLevelPermanentException $e) {
+            $sync->markFailed($task, $e);
+        }
+
+        $again = $pending->enqueue('', 'X2789356', null, [], 'rec-x2789356');
+        $this->assertSame(GhlMlsSyncTask::STATUS_UNRESOLVED, $again->status);
+        $returned = $sync->processTask($again->fresh());
+        $this->assertSame(GhlMlsSyncTask::STATUS_UNRESOLVED, $returned->status);
+        $this->assertSame(1, (int) $returned->attempts);
+
+        // The old poll reset a remembered miss back to pending and cleared the error.
+        $again->status = GhlMlsSyncTask::STATUS_PENDING;
+        $again->last_error = null;
+        $again->save();
+
+        $reset = $pending->enqueue('other-contact', 'X2789356', null, [], 'rec-x2789356');
+        $this->assertSame(GhlMlsSyncTask::STATUS_UNRESOLVED, $reset->status);
+        $this->assertSame('Property not found for MLS X2789356', $reset->last_error);
+
+        Bus::fake();
+        $pending->dispatchSyncJob($reset);
+        Bus::assertNotDispatched(\App\Jobs\ProcessGhlMlsSyncTaskJob::class);
+
+        $second = $sync->processTask($reset->fresh());
+        $this->assertSame(GhlMlsSyncTask::STATUS_UNRESOLVED, $second->status);
     }
 
     private function makeTaskTable(): void
