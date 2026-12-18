@@ -204,3 +204,41 @@ php artisan serik:reconcile --dry-run
 curl http://127.0.0.1:7700/health
 php artisan schedule:list
 ```
+
+---
+
+## 9. IIS compression on the serik.ca box (2026-12-11)
+
+These three settings are Windows features and `applicationHost.config`. They are not in git. Code on the box that day: branch `perf/phase-2-pagespeed` at `9c27a1d2` (`public/web.config` turns static and dynamic compression on and lists dynamic MIME types; it does not install the feature, set the hit threshold, or set the gzip level).
+
+Applied on the server, in this order:
+
+| Change | Command | Previous value |
+|---|---|---|
+| Dynamic Content Compression | `Install-WindowsFeature Web-Dyn-Compression` | Feature not installed (`IIS-HttpCompressionDynamic` Disabled) |
+| Compress a static file on the first hit | `%windir%\system32\inetsrv\appcmd.exe set config -section:system.webServer/serverRuntime /frequentHitThreshold:1 /commit:apphost` | Unset (IIS default 2) |
+| Gzip effort for dynamic responses | `%windir%\system32\inetsrv\appcmd.exe set config -section:httpCompression /[name='gzip'].dynamicCompressionLevel:4 /commit:apphost` | Unset (IIS default 0) |
+
+Measured with `curl` GET and `Accept-Encoding: gzip` (a HEAD request does not count). First response after the feature install:
+
+| URL | Before | After |
+|---|---|---|
+| `https://serik.ca/` | 656,928 bytes, no `Content-Encoding` | 145,026 bytes, gzip |
+| `https://serik.ca/vendor/chart.js/4.4.1/chart.umd.min.js` | 205,419 bytes | 69,827 bytes, gzip, first GET |
+
+CPU after the install averaged about 20%.
+
+`dynamicCompressionLevel:4` did not change the homepage size. It was still 145,026 bytes. That level is not confirmed until the IIS worker processes are recycled. Re-measure the homepage GET after the recycle before treating 4 as live.
+
+Rollback, on the server:
+
+```powershell
+Uninstall-WindowsFeature Web-Dyn-Compression
+```
+
+```bat
+%windir%\system32\inetsrv\appcmd.exe set config -section:system.webServer/serverRuntime /frequentHitThreshold:2 /commit:apphost
+%windir%\system32\inetsrv\appcmd.exe set config -section:httpCompression /[name='gzip'].dynamicCompressionLevel:0 /commit:apphost
+```
+
+Do not add a brotli scheme. `brotli.dll` is not installed. Static compression was already installed; only the dynamic feature was added.

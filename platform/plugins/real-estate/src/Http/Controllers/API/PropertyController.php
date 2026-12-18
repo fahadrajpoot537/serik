@@ -2745,9 +2745,13 @@ class PropertyController extends BaseController
         $validated = $request->validate([
             'address' => ['required', 'string', 'min:3', 'max:200'],
             'bedrooms' => ['nullable', 'integer', 'min:0', 'max:20'],
+            'bedrooms_partial' => ['nullable', 'integer', 'min:0', 'max:20'],
             'bathrooms' => ['nullable', 'integer', 'min:0', 'max:20'],
+            'garage' => ['nullable', 'integer', 'min:0', 'max:20'],
             'sqft' => ['nullable', 'string', 'max:40'],
             'property_type' => ['nullable', 'string', 'max:80'],
+            'lot_width' => ['nullable', 'numeric', 'min:0', 'max:1000'],
+            'lot_depth' => ['nullable', 'numeric', 'min:0', 'max:2000'],
             'include_ai' => ['nullable', 'boolean'],
         ]);
 
@@ -2758,17 +2762,27 @@ class PropertyController extends BaseController
         $sqft = trim((string) ($validated['sqft'] ?? ''));
         $includeAi = $request->boolean('include_ai', true);
 
-        $cacheKey = 'home_eval_v17:' . md5(mb_strtolower($address) . '|' . $beds . '|' . $baths . '|' . mb_strtolower($type) . '|' . mb_strtolower($sqft) . '|' . ($includeAi ? '1' : '0'));
+        $partialBeds = max(0, (int) ($validated['bedrooms_partial'] ?? 0));
+        $garage = $request->exists('garage') && $request->input('garage') !== '' && $request->input('garage') !== null
+            ? max(0, (int) $validated['garage'])
+            : null;
+        $lotWidth = $request->filled('lot_width') ? (float) $validated['lot_width'] : null;
+        $lotDepth = $request->filled('lot_depth') ? (float) $validated['lot_depth'] : null;
+        $cacheKey = 'home_eval_v23:' . md5(mb_strtolower($address) . '|' . $beds . '|' . $partialBeds . '|' . $baths . '|' . ($garage ?? '') . '|' . mb_strtolower($type) . '|' . mb_strtolower($sqft) . '|' . ($lotWidth ?? '') . '|' . ($lotDepth ?? '') . '|' . ($includeAi ? '1' : '0'));
         $ttl = (int) config('home_valuation.cache_ttl_seconds', 180);
 
         try {
-            $payload = Cache::remember($cacheKey, $ttl, function () use ($address, $beds, $baths, $type, $sqft, $includeAi) {
+            $payload = Cache::remember($cacheKey, $ttl, function () use ($address, $beds, $partialBeds, $baths, $garage, $type, $sqft, $lotWidth, $lotDepth, $includeAi) {
                 return app(\App\Services\HomeValuation\HomeValuationService::class)->evaluate([
                     'address' => $address,
                     'bedrooms' => $beds,
+                    'bedrooms_partial' => $partialBeds,
                     'bathrooms' => $baths,
+                    'garage' => $garage,
                     'sqft' => $sqft !== '' ? $sqft : null,
                     'property_type' => $type,
+                    'lot_width' => $lotWidth,
+                    'lot_depth' => $lotDepth,
                     'include_ai' => $includeAi,
                 ]);
             });
@@ -4668,7 +4682,12 @@ class PropertyController extends BaseController
         }
 
         $ids = [];
+        $needed = max($top * 2, 20);
         foreach ($matches as $match) {
+            if (count($ids) >= $needed) {
+                break;
+            }
+
             $city = trim((string) ($match['city'] ?? ''));
             foreach ($searchService->searchCommunityIds(
                 (string) ($match['name'] ?? ''),
@@ -7842,10 +7861,9 @@ class PropertyController extends BaseController
             }
         }
         if (! isset($history)) {
-            // Local stub only. shouldSkipRemoteAmpFetch is true for this route,
-            // so this does not call AMP or the address FULLTEXT scan. The warm
-            // job fills this same cache key.
-            $history = TrebPropertyHelper::fetchListingHistoryForDetail($listingKey, $local);
+            // The page paints a one-row stub. This lazy call is where TREB
+            // address history (older sold / leased / terminated keys) is loaded.
+            $history = TrebPropertyHelper::fetchListingHistoryNow($listingKey, $local);
         }
 
         // Background AMP sibling sync (capped) — one flight per listing key.

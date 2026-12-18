@@ -221,8 +221,8 @@ final class PageH1
         $type = self::formatPropertyTypeSlug($typeSlug);
         $city = self::formatCitySlug($citySlug);
 
-        // Consistent pattern: "{Place} {Type} for {Sale|Lease}"
-        return "{$city} {$type} for {$listingType}";
+        // Consistent pattern: "{Type} for {Sale|Lease} in {Place}"
+        return "{$type} for {$listingType} in {$city}";
     }
 
     /**
@@ -232,7 +232,7 @@ final class PageH1
     {
         $request ??= request();
         $seo = trim((string) $request->route('seo', ''), '/');
-        $base = $seo !== '' ? (self::fromMapSeoSlug($seo) ?? 'Ontario Houses for Sale') : 'Ontario Houses for Sale';
+        $base = $seo !== '' ? (self::fromMapSeoSlug($seo) ?? 'Houses for Sale in Ontario') : 'Houses for Sale in Ontario';
         $community = trim((string) $request->input('community', ''));
         $isSold = $request->input('status') === 'sold' || $request->boolean('sold');
         $isLease = in_array(strtolower((string) $request->input('type', '')), ['rent', 'lease'], true)
@@ -251,18 +251,18 @@ final class PageH1
 
         if ($community !== '') {
             if ($isSold) {
-                return "{$community} Sold {$typeLabel}";
+                return "Sold {$typeLabel} in {$community}";
             }
 
             return $isLease
-                ? "{$community} {$typeLabel} for Lease"
-                : "{$community} {$typeLabel} for Sale";
+                ? "{$typeLabel} for Lease in {$community}"
+                : "{$typeLabel} for Sale in {$community}";
         }
 
         if ($isSold) {
-            // Rewrite "Toronto Houses for Sale" → "Toronto Sold Houses"
-            if (preg_match('/^(.+?)\s+(Houses|Townhouses|Condos|Detached Houses|Semi-Detached Houses)\s+for\s+(Sale|Lease)$/i', $base, $m)) {
-                return "{$m[1]} Sold {$m[2]}";
+            // Rewrite "Houses for Sale in Toronto" → "Sold Houses in Toronto"
+            if (preg_match('/^(Houses|Townhouses|Condos|Detached Houses|Semi-Detached Houses)\s+for\s+(Sale|Lease)\s+in\s+(.+)$/i', $base, $m)) {
+                return "Sold {$m[1]} in {$m[3]}";
             }
 
             return $base;

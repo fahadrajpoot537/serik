@@ -18,8 +18,105 @@
 
     var popupId = 'newsletter-popup';
     var cookieName = 'newsletter_popup';
+    var popupWasShown = false;
+    var escapeListener = null;
+    var chatObserver = null;
+    var savedChatStyles = null;
+
+    function chatFrames() {
+        return document.querySelectorAll('iframe[title="Chat widget"], iframe[title="chat widget"]');
+    }
+
+    function concealChatFrame(frame) {
+        if (!savedChatStyles) {
+            savedChatStyles = [];
+        }
+        var known = false;
+        for (var i = 0; i < savedChatStyles.length; i++) {
+            if (savedChatStyles[i].el === frame) {
+                known = true;
+                break;
+            }
+        }
+        if (!known) {
+            savedChatStyles.push({ el: frame, style: frame.getAttribute('style') });
+        }
+        if (frame.style.getPropertyValue('visibility') === 'hidden' && frame.style.getPropertyValue('pointer-events') === 'none') {
+            return;
+        }
+        frame.style.setProperty('visibility', 'hidden', 'important');
+        frame.style.setProperty('pointer-events', 'none', 'important');
+    }
+
+    function hideChatBubble() {
+        chatFrames().forEach(concealChatFrame);
+        if (chatObserver) {
+            return;
+        }
+        chatObserver = new MutationObserver(function () {
+            chatFrames().forEach(concealChatFrame);
+        });
+        chatObserver.observe(document.documentElement, {
+            subtree: true,
+            childList: true,
+            attributes: true,
+            attributeFilter: ['style', 'title']
+        });
+    }
+
+    function showChatBubble() {
+        if (chatObserver) {
+            chatObserver.disconnect();
+            chatObserver = null;
+        }
+        if (!savedChatStyles) {
+            return;
+        }
+        savedChatStyles.forEach(function (item) {
+            if (!item.el || !item.el.isConnected) {
+                return;
+            }
+            if (item.style == null) {
+                item.el.removeAttribute('style');
+            } else {
+                item.el.setAttribute('style', item.style);
+            }
+        });
+        savedChatStyles = null;
+    }
+
+    function onEscapeKey(e) {
+        if (e.key !== 'Escape' && e.key !== 'Esc') {
+            return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        hidePopup();
+    }
+
+    function bindEscape() {
+        if (escapeListener) {
+            return;
+        }
+        escapeListener = onEscapeKey;
+        window.addEventListener('keydown', escapeListener, true);
+    }
+
+    function unbindEscape() {
+        if (!escapeListener) {
+            return;
+        }
+        window.removeEventListener('keydown', escapeListener, true);
+        escapeListener = null;
+    }
 
     function hasDismissCookie() {
+        try {
+            if (window.localStorage && localStorage.getItem('newsletter_popup_dismissed') === '1') {
+                return true;
+            }
+        } catch (e) {}
+
         return document.cookie.split(';').some(function (c) {
             return c.trim().indexOf(cookieName + '=') === 0;
         });
@@ -30,6 +127,11 @@
         d.setTime(d.getTime() + (days * 24 * 60 * 60 * 1000));
         var secure = window.location.protocol === 'https:' ? '; Secure' : '';
         document.cookie = cookieName + '=1; expires=' + d.toUTCString() + '; path=/; SameSite=Lax' + secure;
+        try {
+            if (window.localStorage) {
+                localStorage.setItem('newsletter_popup_dismissed', '1');
+            }
+        } catch (e) {}
     }
 
     function showPopup() {
@@ -38,6 +140,7 @@
             return;
         }
 
+        popupWasShown = true;
         popup.classList.add('show');
         // Force middle-of-screen centering (beats older CSS !important rules).
         popup.style.setProperty('display', 'flex', 'important');
@@ -95,25 +198,24 @@
                 content.scrollTop = 0;
             }
         } catch (err) {}
+
+        bindEscape();
+        hideChatBubble();
     }
 
-    function hidePopup() {
+    function finishHide() {
         var popup = document.getElementById(popupId);
         if (!popup) {
             return;
         }
 
-        var dontShow = popup.querySelector('input[name="dont_show_again"]');
-        if (dontShow && dontShow.checked) {
-            setDismissCookie(30);
-        }
+        unbindEscape();
+        showChatBubble();
 
-        if (window.bootstrap && window.bootstrap.Modal) {
-            var instance = window.bootstrap.Modal.getInstance(popup);
-            if (instance) {
-                instance.hide();
-            }
+        if (popupWasShown) {
+            setDismissCookie(365);
         }
+        popupWasShown = false;
 
         popup.classList.remove('show');
         popup.style.setProperty('display', 'none', 'important');
@@ -128,6 +230,18 @@
         document.body.style.overflow = '';
         document.body.style.paddingRight = '';
         document.body.style.pointerEvents = '';
+    }
+
+    function hidePopup() {
+        var popup = document.getElementById(popupId);
+        finishHide();
+
+        if (popup && window.bootstrap && window.bootstrap.Modal) {
+            var instance = window.bootstrap.Modal.getInstance(popup);
+            if (instance) {
+                instance.hide();
+            }
+        }
     }
 
     function schedulePopup() {
@@ -165,17 +279,26 @@
             ) {
                 e.preventDefault();
                 hidePopup();
+                return;
+            }
+
+            if (!popupWasShown) {
+                return;
+            }
+
+            if (
+                e.target.id === popupId ||
+                e.target.classList.contains('modal-backdrop') ||
+                e.target.classList.contains('newsletter-popup-backdrop')
+            ) {
+                hidePopup();
             }
         });
 
         var popup = document.getElementById(popupId);
         if (popup) {
-            popup.addEventListener('hide.bs.modal', function () {
-                var dontShow = popup.querySelector('input[name="dont_show_again"]');
-                if (dontShow && dontShow.checked) {
-                    setDismissCookie(30);
-                }
-            });
+            popup.addEventListener('hide.bs.modal', finishHide);
+            popup.addEventListener('hidden.bs.modal', finishHide);
         }
     }
 

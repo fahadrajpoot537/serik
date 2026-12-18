@@ -1132,21 +1132,43 @@ class PropertySearchService
             ? TrebPropertyHelper::formatCityLabel(trim($city))
             : '';
 
-        $query = $this->communityRegionQuery()
-            ->where(function ($regionQuery) use ($community, $needle) {
-                $regionQuery->whereRaw('JSON_UNQUOTE(JSON_EXTRACT(mb.meta_value, "$.CityRegion")) = ?', [$community])
-                    ->orWhereRaw('LOWER(JSON_UNQUOTE(JSON_EXTRACT(mb.meta_value, "$.CityRegion"))) = ?', [$needle]);
-            })
-            ->select([
-                'p.id',
-                DB::raw('JSON_UNQUOTE(JSON_EXTRACT(mb.meta_value, "$.CityRegion")) as raw_region'),
-                DB::raw('JSON_UNQUOTE(JSON_EXTRACT(mb.meta_value, "$.City")) as raw_city'),
-            ])
-            ->limit(max(1, min($limit, 20000)) * 2);
+        $limitRows = max(1, min($limit, 20000)) * 2;
 
-        if ($cityFilter !== '') {
-            $cityLike = '%' . addcslashes(mb_strtolower($cityFilter), '%_\\') . '%';
-            $query->whereRaw('LOWER(JSON_UNQUOTE(JSON_EXTRACT(mb.meta_value, "$.City"))) LIKE ?', [$cityLike]);
+        // amp_region / amp_city are generated columns with a (meta_key,
+        // reference_type, amp_region, amp_city) index. Equality here is the
+        // same match as the JSON path (utf8mb4_unicode_ci, case-insensitive)
+        // and stays a ref lookup. JSON_EXTRACT cannot use that index and was
+        // blocking the next header search for tens of seconds.
+        if ($this->hasAmpLookupColumns()) {
+            $query = $this->communityRegionQuery()
+                ->where('mb.amp_region', $community)
+                ->select([
+                    'p.id',
+                    'mb.amp_region as raw_region',
+                    'mb.amp_city as raw_city',
+                ])
+                ->limit($limitRows);
+
+            if ($cityFilter !== '') {
+                $query->where('mb.amp_city', $cityFilter);
+            }
+        } else {
+            $query = $this->communityRegionQuery()
+                ->where(function ($regionQuery) use ($community, $needle) {
+                    $regionQuery->whereRaw('JSON_UNQUOTE(JSON_EXTRACT(mb.meta_value, "$.CityRegion")) = ?', [$community])
+                        ->orWhereRaw('LOWER(JSON_UNQUOTE(JSON_EXTRACT(mb.meta_value, "$.CityRegion"))) = ?', [$needle]);
+                })
+                ->select([
+                    'p.id',
+                    DB::raw('JSON_UNQUOTE(JSON_EXTRACT(mb.meta_value, "$.CityRegion")) as raw_region'),
+                    DB::raw('JSON_UNQUOTE(JSON_EXTRACT(mb.meta_value, "$.City")) as raw_city'),
+                ])
+                ->limit($limitRows);
+
+            if ($cityFilter !== '') {
+                $cityLike = '%' . addcslashes(mb_strtolower($cityFilter), '%_\\') . '%';
+                $query->whereRaw('LOWER(JSON_UNQUOTE(JSON_EXTRACT(mb.meta_value, "$.City"))) LIKE ?', [$cityLike]);
+            }
         }
 
         $ids = [];

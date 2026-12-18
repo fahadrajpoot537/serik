@@ -59,6 +59,32 @@ class HomeValuationServiceTest extends TestCase
         $this->assertLessThanOrEqual($a['high'], $a['estimate']); // estimate <= high
         $this->assertGreaterThanOrEqual($a['low'], $a['estimate']); // estimate >= low
         $this->assertSame(4, $a['comps_count']);
+        $this->assertCount(4, $a['comparables']);
+        $this->assertSame(4, $a['sold_summary']['count']);
+        $many = $this->soldComps();
+        for ($i = 0; $i < 11; $i++) {
+            $many[] = [
+                'address' => 'Extra ' . $i,
+                'sold_price' => 890000 + ($i * 1000),
+                'asking_price' => null,
+                'sold_date' => '2025-10-01',
+                'distance_km' => 0.5,
+                'beds' => 3,
+                'baths' => 2,
+                'sqft' => 1500,
+                'type' => 'Detached',
+                'ppsf' => 593,
+                'weight' => 0.6,
+                'mls' => 'W****' . $i,
+            ];
+        }
+        $all = $service->calculateFromSyntheticSoldComps($this->subject(), $many, [
+            'radius_km' => 1.0,
+            'months' => 3,
+            'expanded' => false,
+        ]);
+        $this->assertSame(count($many), $all['comps_count']);
+        $this->assertCount(count($many), $all['comparables']);
         $this->assertContains($a['confidence'], ['high', 'medium', 'low']);
         $this->assertStringContainsString('sold', strtolower($a['methodology']));
         $this->assertStringNotContainsString('asking prices are confirmed sold', strtolower($a['methodology']));
@@ -128,7 +154,7 @@ class HomeValuationServiceTest extends TestCase
             'sqft' => 1750,
             'type' => 'Att/Row/Townhouse',
             'close_price' => 601372,
-            'close_date' => now()->subMonths(4)->toDateTimeString(),
+            'close_date' => now()->subMonths(1)->toDateTimeString(),
             'mls_status' => 'Sold',
             'transaction_type' => 'For Sale',
         ]), $comps, [
@@ -138,10 +164,10 @@ class HomeValuationServiceTest extends TestCase
         ]);
 
         $this->assertTrue($result['ok']);
-        $this->assertLessThan(680000, $result['estimate']);
-        $this->assertGreaterThan(540000, $result['estimate']);
-        $this->assertNotNull($result['subject_sale_anchor'] ?? null);
-        $this->assertStringContainsString('anchor', strtolower($result['methodology']));
+        $this->assertSame('sold_comparables', $result['basis']);
+        $this->assertNull($result['subject_sale_anchor'] ?? null);
+        $this->assertNotSame(601372, $result['estimate']);
+        $this->assertStringNotContainsString('this address also sold', strtolower($result['methodology']));
     }
 
     public function test_active_list_price_soft_anchors_mid_estimate(): void

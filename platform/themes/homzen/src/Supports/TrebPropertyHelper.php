@@ -685,6 +685,9 @@ class TrebPropertyHelper
         Cache::forget('treb_price_changes_v6_' . $listingKey);
         Cache::forget('treb_map_popup_bundle_v1_' . $listingKey);
         Cache::forget('treb_map_popup_bundle_v2_' . $listingKey);
+        Cache::forget('treb_map_popup_bundle_v3_' . $listingKey);
+        Cache::forget('treb_tax_facts_v1_' . $listingKey);
+        Cache::forget('treb_tax_facts_v2_' . $listingKey);
         Cache::forget('treb_property_rooms_v1_' . $listingKey);
 
         return self::fetchPropertyRecord($listingKey) ?: self::fetchPropertyRecordRaw($listingKey);
@@ -2776,6 +2779,7 @@ class TrebPropertyHelper
 
         $record = self::enrichRecordAddress($record);
         $record['ListingKey'] = $record['ListingKey'] ?? $listingKey;
+        $record = self::applyMissingTaxFacts($record, $listingKey);
 
         if ($local) {
             foreach ([
@@ -2802,6 +2806,102 @@ class TrebPropertyHelper
         }
 
         return $record;
+    }
+
+    /**
+     * MLS tax is often absent from the stored snapshot. Read TaxAnnualAmount
+     * and TaxYear from the same AMP feed, once, and keep the result cached.
+     *
+     * @param  array<string, mixed>  $record
+     * @return array<string, mixed>
+     */
+    private static function applyMissingTaxFacts(array $record, string $listingKey): array
+    {
+        $listingKey = strtoupper(trim($listingKey));
+        if ($listingKey === '' || ! empty($record['TaxAnnualAmount'])) {
+            return $record;
+        }
+
+        $cacheKey = 'treb_tax_facts_v2_' . $listingKey;
+        $cached = Cache::get($cacheKey);
+        if (! is_array($cached)) {
+            $cached = self::fetchTaxFactsFromAmp($listingKey, (string) ($record['MlsStatus'] ?? ''));
+            $hasAmount = ($cached['amount'] ?? null) !== null && $cached['amount'] !== '';
+            $ttl = $hasAmount ? 86400 * 14 : (! empty($cached['ok']) ? 21600 : 600);
+            Cache::put($cacheKey, $cached, $ttl);
+        }
+
+        $amount = $cached['amount'] ?? null;
+        if ($amount === null || $amount === '') {
+            return $record;
+        }
+
+        $record['TaxAnnualAmount'] = $amount;
+        $year = $cached['year'] ?? null;
+        if ($year !== null && $year !== '' && empty($record['TaxYear'])) {
+            $record['TaxYear'] = $year;
+        }
+
+        return $record;
+    }
+
+    /**
+     * @return array{amount: mixed, year: mixed, ok: bool}
+     */
+    private static function fetchTaxFactsFromAmp(string $listingKey, string $status): array
+    {
+        $empty = ['amount' => null, 'year' => null, 'ok' => false];
+        $soldLike = in_array(strtolower(trim($status)), [
+            'sold', 'leased', 'sold conditional', 'sold conditional escape', 'leased conditional',
+            'expired', 'terminated', 'suspended',
+        ], true);
+        $profiles = $soldLike ? ['historical', 'live'] : ['live', 'historical'];
+        $alreadyLive = app()->bound('serik.live_treb_fallback') && app('serik.live_treb_fallback');
+
+        if (! $alreadyLive) {
+            app()->instance('serik.live_treb_fallback', true);
+        }
+
+        try {
+            $sawOk = false;
+            foreach ($profiles as $profile) {
+                $url = 'https://query.ampre.ca/odata/Property?'
+                    . '$filter=' . rawurlencode("ListingKey eq '{$listingKey}'")
+                    . '&$top=1&$select=' . rawurlencode('ListingKey,TaxAnnualAmount,TaxYear');
+                $result = self::ampRequest($url, 6, 1, 'taxFacts', $listingKey, $profile);
+                if (empty($result['ok'])) {
+                    continue;
+                }
+                $sawOk = true;
+                $item = $result['data']['value'][0] ?? null;
+                if (! is_array($item)) {
+                    continue;
+                }
+                $amount = $item['TaxAnnualAmount'] ?? null;
+                if ($amount === null || $amount === '') {
+                    continue;
+                }
+
+                return [
+                    'amount' => $amount,
+                    'year' => $item['TaxYear'] ?? null,
+                    'ok' => true,
+                ];
+            }
+
+            $empty['ok'] = $sawOk;
+
+            return $empty;
+        } catch (\Throwable) {
+            return $empty;
+        } finally {
+            if (! $alreadyLive) {
+                try {
+                    app()->forgetInstance('serik.live_treb_fallback');
+                } catch (\Throwable) {
+                }
+            }
+        }
     }
 
     private static function scheduleThinDetailHydrate(string $listingKey): void
@@ -3216,7 +3316,7 @@ class TrebPropertyHelper
     public static function fetchMapPopupBundle(string $listingKey, ?array $local = null): array
     {
         $listingKey = strtoupper($listingKey);
-        $cacheKey = 'treb_map_popup_bundle_v2_' . $listingKey;
+        $cacheKey = 'treb_map_popup_bundle_v3_' . $listingKey;
 
         $cached = Cache::get($cacheKey);
         if (is_array($cached) && $cached !== []) {
@@ -3457,6 +3557,45 @@ class TrebPropertyHelper
                 ? 'Property listed for $' . number_format((float) $record['ListPrice']) . ' on ' . (self::formatDateValue($record['ListingContractDate']) ?? '-')
                 : null,
         ];
+    }
+
+    /**
+     * Listing-history API. Page HTML stays a one-row stub; this call reads the
+     * same-address TREB rows (and local siblings) and caches them.
+     *
+     * @param  array<string, mixed>|null  $local
+     * @return array<int, array<string, mixed>>
+     */
+    public static function fetchListingHistoryNow(string $listingKey, ?array $local = null): array
+    {
+        $listingKey = strtoupper(trim($listingKey));
+        $authenticated = auth('account')->check() || auth()->check();
+        $cacheKey = 'treb_listing_history_detail_v11_' . $listingKey . ($authenticated ? '_auth' : '_guest');
+
+        $cached = Cache::get($cacheKey);
+        if (is_array($cached) && $cached !== []) {
+            if ($authenticated && self::historyPayloadLooksGuestLocked($cached)) {
+                Cache::forget($cacheKey);
+            } else {
+                return $cached;
+            }
+        }
+
+        $alreadyLive = app()->bound('serik.live_treb_fallback') && app('serik.live_treb_fallback');
+        if (! $alreadyLive) {
+            app()->instance('serik.live_treb_fallback', true);
+        }
+
+        try {
+            return self::computeListingHistoryForDetail($listingKey, $local, null, $authenticated, $cacheKey);
+        } finally {
+            if (! $alreadyLive) {
+                try {
+                    app()->forgetInstance('serik.live_treb_fallback');
+                } catch (\Throwable) {
+                }
+            }
+        }
     }
 
     /**
@@ -4225,6 +4364,17 @@ class TrebPropertyHelper
                             break; // next token
                         }
 
+                        // A token can return the listing with TaxAnnualAmount omitted.
+                        // Sold rows often have the amount only on the other token.
+                        if ($context === 'taxFacts' && $hasMoreTokens) {
+                            $taxItem = $json['value'][0] ?? null;
+                            $taxAmount = is_array($taxItem) ? ($taxItem['TaxAnnualAmount'] ?? null) : null;
+                            if ($taxAmount === null || $taxAmount === '') {
+                                $result['error'] = 'tax missing — trying next AMP token';
+                                break;
+                            }
+                        }
+
                         return [
                             'ok' => true,
                             'data' => $json,
@@ -4443,6 +4593,9 @@ class TrebPropertyHelper
             'treb_price_changes_v6_',
             'treb_map_popup_bundle_v1_',
             'treb_map_popup_bundle_v2_',
+            'treb_map_popup_bundle_v3_',
+            'treb_tax_facts_v1_',
+            'treb_tax_facts_v2_',
             'treb_property_rooms_detail_v2_',
             'treb_listing_history_detail_v6_',
             'treb_listing_history_detail_v7_',

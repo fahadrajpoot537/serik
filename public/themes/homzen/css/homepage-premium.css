@@ -126,3 +126,29 @@ opacity:1!important;visibility:visible!important;display:block!important;transfo
 #page-home .serik-split-hero__swiper.swiper-initialized .swiper-slide:not(.swiper-slide-active){opacity:0!important;pointer-events:none!important}
 #page-home .serik-split-hero__swiper.swiper-initialized .swiper-slide.swiper-slide-active{opacity:1!important;pointer-events:auto!important}
 #page-home .serik-split-hero__swiper .serik-split-hero__banner-img{height:100%!important;width:100%!important;object-fit:contain!important;max-height:none}
+/* Mobile property cards are 2-up; keep bed / bath / area fully visible instead of ellipsis. */
+@media (max-width:991.98px){
+#page-home .serik-hp-props .serik-portal-card__stats{
+  display:flex !important;
+  flex-wrap:wrap;
+  align-items:flex-start;
+  column-gap:.55rem;
+  row-gap:.4rem;
+}
+#page-home .serik-hp-props .serik-portal-card__stat{
+  flex:0 0 auto;
+  max-width:100%;
+  align-items:flex-start;
+}
+#page-home .serik-hp-props .serik-portal-card__stat > span:last-child{
+  min-width:0;
+  max-width:100%;
+}
+#page-home .serik-hp-props .serik-portal-card__stat-value,
+#page-home .serik-hp-props .serik-portal-card__stat-label{
+  overflow:visible;
+  text-overflow:clip;
+  white-space:normal;
+  overflow-wrap:anywhere;
+}
+}

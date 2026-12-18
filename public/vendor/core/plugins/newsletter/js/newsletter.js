@@ -76,10 +76,7 @@
         const hideNewsletterModal = () => {
             userDismissed = true
             popupShown = false
-            const checkbox = popup.querySelector('input[name="dont_show_again"]')
-            if (checkbox?.checked) {
-                dontShowAgain(30 * 24 * 60 * 60 * 1000)
-            }
+            dontShowAgain(365 * 24 * 60 * 60 * 1000)
 
             if (window.bootstrap?.Modal) {
                 const instance = window.bootstrap.Modal.getInstance(popup)
@@ -117,10 +114,7 @@
                 popup.addEventListener(
                     'hide.bs.modal',
                     () => {
-                        const checkbox = popup.querySelector('input[name="dont_show_again"]')
-                        if (checkbox?.checked) {
-                            dontShowAgain(30 * 24 * 60 * 60 * 1000)
-                        }
+                        dontShowAgain(365 * 24 * 60 * 60 * 1000)
                     },
                     { once: true }
                 )
@@ -190,10 +184,7 @@
         popup.addEventListener('show.bs.modal', raisePopupLayers)
         popup.addEventListener('shown.bs.modal', raisePopupLayers)
         popup.addEventListener('hide.bs.modal', () => {
-            const checkbox = popup.querySelector('input[name="dont_show_again"]')
-            if (checkbox?.checked) {
-                dontShowAgain(30 * 24 * 60 * 60 * 1000)
-            }
+            dontShowAgain(365 * 24 * 60 * 60 * 1000)
         })
         popup.addEventListener('hidden.bs.modal', () => {
             popupShown = false

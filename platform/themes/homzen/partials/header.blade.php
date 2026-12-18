@@ -71,9 +71,9 @@
         z-index: 10072;
         pointer-events: auto;
         /* Wider than the squeezed header input on laptop widths */
-        width: max(100%, min(520px, 92vw));
-        min-width: min(420px, 92vw);
-        max-width: min(560px, 96vw);
+        width: max(100%, min(720px, calc(100vw - 48px)));
+        min-width: min(480px, 92vw);
+        max-width: min(720px, calc(100vw - 48px));
     }
 }
 
@@ -92,9 +92,9 @@
         left: 0 !important;
         right: auto !important;
         transform: none !important;
-        width: max(100%, min(520px, 92vw)) !important;
-        min-width: min(420px, 92vw) !important;
-        max-width: min(560px, 96vw) !important;
+        width: max(100%, min(720px, calc(100vw - 48px))) !important;
+        min-width: min(480px, 92vw) !important;
+        max-width: min(720px, calc(100vw - 48px)) !important;
         overflow-x: hidden !important;
         overflow-y: auto !important;
         box-sizing: border-box !important;
@@ -183,9 +183,26 @@
 }
 
 .location-item {
+    display:flex;
+    align-items:flex-start;
+    gap:8px;
     padding:10px;
     border-radius:8px;
     cursor:pointer;
+}
+
+.hs-loc-icon {
+    flex:0 0 18px;
+    width:18px;
+    height:18px;
+    margin-top:1px;
+    color:#db1d23;
+}
+
+.hs-loc-icon svg {
+    display:block;
+    width:18px;
+    height:18px;
 }
 
 .location-item:hover {
@@ -318,11 +335,90 @@
     min-width:0;
 }
 
-.listing-item__address {
+.listing-item__address,
+.hs-search-address {
     margin:4px 0 6px;
-    line-height:1.35;
-    word-break:break-word;
-    overflow-wrap:anywhere;
+    line-height:1.4;
+    white-space:normal;
+    overflow:visible;
+    text-overflow:clip;
+    word-break:normal;
+    overflow-wrap:break-word;
+}
+
+a.hs-search-address,
+.hs-search-address {
+    display:block;
+    margin:0 12px 6px;
+    padding:0 2px;
+    color:#161e2d;
+    font-size:15px;
+    font-weight:650;
+    text-decoration:none;
+}
+
+.hs-sold-login {
+    display:flex;
+    align-items:center;
+    gap:12px;
+    margin:8px 12px 8px;
+    padding:12px 14px;
+    border:1px solid #d7e3f4;
+    border-radius:12px;
+    background:#f4f7fb;
+}
+
+.hs-sold-login__text {
+    flex:1 1 auto;
+    min-width:0;
+    margin:0;
+    color:#1f2937;
+    font-size:13px;
+    line-height:1.45;
+}
+
+.hs-sold-login__text a {
+    color:#0b4c9f;
+    font-weight:700;
+    text-decoration:underline;
+    white-space:nowrap;
+}
+
+.hs-sold-login__btn {
+    flex:0 0 auto;
+    display:inline-flex;
+    align-items:center;
+    justify-content:center;
+    min-height:36px;
+    padding:8px 14px;
+    border-radius:999px;
+    background:#0b4c9f;
+    color:#fff !important;
+    font-size:13px;
+    font-weight:700;
+    line-height:1.2;
+    text-decoration:none;
+    white-space:nowrap;
+}
+
+.hs-sold-login__btn:hover {
+    background:#083a7a;
+    color:#fff !important;
+}
+
+#searchDropdown .location-item a {
+    display:flex;
+    align-items:flex-start;
+    gap:8px;
+    width:100%;
+    color:inherit;
+    text-decoration:none;
+    white-space:normal;
+    overflow:visible;
+    text-overflow:clip;
+    line-height:1.4;
+    word-break:normal;
+    overflow-wrap:break-word;
 }
 
 #listingResults > a {
@@ -1647,6 +1743,16 @@ function buildHeaderCityMapUrl(cityName, lat, lng) {
     return url;
 }
 
+function headerLocIcon(kind) {
+    const paths = {
+        pin: '<path fill="currentColor" d="M12 2.2a6.8 6.8 0 0 0-6.8 6.8c0 5 6.8 12.8 6.8 12.8s6.8-7.8 6.8-12.8A6.8 6.8 0 0 0 12 2.2zm0 9.2a2.4 2.4 0 1 1 0-4.8 2.4 2.4 0 0 1 0 4.8z"/>',
+        city: '<path fill="currentColor" d="M3 21V9.2L8.2 6.2V21H3zm5.2 0V3.8l7.2 3V21H8.2zm7.2 0v-8.6l5.1-2.1V21h-5.1zM5.1 12.2h1.6v1.6H5.1v-1.6zm0 3.4h1.6V17H5.1v-1.4zm4.6-4.6h1.7v1.6h-1.7V11zm0 3.4h1.7V16h-1.7v-1.6z"/>',
+        community: '<path fill="currentColor" d="M1.8 11.4 8.2 6.2l6.4 5.2V21H1.8V11.4zm4.8 9.6v-4.4h3.2V21H6.6zM13.2 21V12.2l6.6-4.4 2.4 1.8V21h-9z"/>'
+    };
+    const path = paths[kind] || paths.pin;
+    return `<span class="hs-loc-icon" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false">${path}</svg></span>`;
+}
+
 function buildHeaderCitySuggestionsHtml(keyword) {
     return getHeaderMatchingCities(keyword).map((city) => `
         <div class="location-item city-item"
@@ -1655,7 +1761,7 @@ function buildHeaderCitySuggestionsHtml(keyword) {
             data-city="${city.label}"
             data-lat="${city.coords.lat}"
             data-lng="${city.coords.lng}">
-            🌆 ${city.label}
+            ${headerLocIcon('city')}<span>${city.label}</span>
         </div>
     `).join('');
 }
@@ -1748,7 +1854,7 @@ function buildHeaderCommunitySuggestionsHtml(communities) {
         const citySuffix = city ? ` <span style="color:#6b7280;font-size:12px;">${city}</span>` : '';
         const isPlace = community.source === 'place';
         const itemClass = isPlace ? 'location-item place-item' : 'location-item community-item';
-        const icon = isPlace ? '📍' : '🏘️';
+        const icon = headerLocIcon(isPlace ? 'pin' : 'community');
 
         return `
             <div class="${itemClass}"
@@ -1759,7 +1865,7 @@ function buildHeaderCommunitySuggestionsHtml(communities) {
                 data-lat="${community.lat ?? ''}"
                 data-lng="${community.lng ?? ''}"
                 data-source="${community.source || 'mls'}">
-                ${icon} ${name}${citySuffix}
+                ${icon}<span>${name}${citySuffix}</span>
             </div>
         `;
     }).join('');
@@ -1964,15 +2070,13 @@ function isHeaderLocationOnlyKeyword(keyword) {
 }
 
 function handleHeaderSearchInput(keyword) {
+    stopHeaderDropdownImages();
     clearTimeout(typingTimer);
     const trimmed = String(keyword || '').replace(/\s+/g, ' ').trim();
 
     if (trimmed.length < 2) {
         currentKeyword = '';
-        if (searchController) {
-            searchController.abort();
-            searchController = null;
-        }
+        cancelHeaderSearch('replace');
         dropdown.style.display = 'none';
         loader.style.display = 'none';
         document.getElementById('locationResults').innerHTML = '';
@@ -1986,10 +2090,7 @@ function handleHeaderSearchInput(keyword) {
 
     currentKeyword = trimmed;
     skip = 0;
-    if (searchController) {
-        searchController.abort();
-        searchController = null;
-    }
+    cancelHeaderSearch('replace');
     resetHeaderAcCatExpanded();
     renderHeaderSearchShell(trimmed);
     const delay = (isHeaderMlsKeyword(trimmed) || looksLikeHeaderMlsPrefix(trimmed))
@@ -2217,31 +2318,13 @@ function buildPropertyUrl(item) {
 
 
 
-function getPrefixSearchCache(keyword, cache) {
-    const trimmed = String(keyword || '').trim().toLowerCase();
-    if (trimmed.length < 2) {
-        return null;
+function cancelHeaderSearch(reason) {
+    if (!searchController) {
+        return;
     }
-
-    let best = null;
-
-    for (const [url, rows] of cache.entries()) {
-        const match = url.match(/keyword=([^&]+)/);
-        if (!match) {
-            continue;
-        }
-
-        const cachedKeyword = decodeURIComponent(match[1]).toLowerCase();
-        if (!trimmed.startsWith(cachedKeyword) || cachedKeyword.length < 2) {
-            continue;
-        }
-
-        if (!best || cachedKeyword.length > best.keyword.length) {
-            best = { keyword: cachedKeyword, rows };
-        }
-    }
-
-    return best?.rows || null;
+    searchController._serikAbortReason = reason || 'replace';
+    searchController.abort();
+    searchController = null;
 }
 
 function loadResults(keyword, reset = false){
@@ -2249,7 +2332,6 @@ function loadResults(keyword, reset = false){
     const cityHTML = buildHeaderCitySuggestionsHtml(keyword);
 
     if (reset) {
-        const prefixListings = getPrefixSearchCache(keyword, headerSearchCache);
         const localCommunities = window.SerikCommunitySearch?.filter?.(keyword, 8);
         const prefixCommunities = (localCommunities && localCommunities.length)
             ? localCommunities
@@ -2257,17 +2339,14 @@ function loadResults(keyword, reset = false){
         const locationHTML = buildHeaderLocationSuggestionsHtml(keyword, prefixCommunities || []);
         document.getElementById('locationResults').innerHTML = locationHTML || cityHTML;
         applyHeaderSuggestionCategoryLimits();
-        if (prefixListings && prefixListings.length) {
-            renderHeaderSearchResults(keyword, true, locationHTML || cityHTML, prefixListings, isHeaderMlsKeyword(keyword));
-        } else if (!document.getElementById('listingResults').innerHTML) {
-            document.getElementById('listingResults').innerHTML =
+        const listingEl = document.getElementById('listingResults');
+        if (listingEl) {
+            listingEl.innerHTML =
                 '<div class="hs-search-pending" style="padding:10px 12px;color:#6b7280;">Searching...</div>';
         }
     }
 
-    if (searchController) {
-        searchController.abort();
-    }
+    cancelHeaderSearch('replace');
     const requestController = new AbortController();
     searchController = requestController;
     // Community/place suggestions must NEVER block listing results.
@@ -2280,7 +2359,10 @@ function loadResults(keyword, reset = false){
 
     const isMlsKey = isHeaderMlsKeyword(keyword);
     const searchTimeoutMs = isMlsKey ? 20000 : 12000;
-    const searchTimeoutId = setTimeout(() => requestController.abort(), searchTimeoutMs);
+    const searchTimeoutId = setTimeout(() => {
+        requestController._serikAbortReason = 'timeout';
+        requestController.abort();
+    }, searchTimeoutMs);
     const communityTimeoutId = setTimeout(() => communityController.abort(), 2500);
     const searchUrl = buildHeaderSearchUrl(keyword);
 
@@ -2322,12 +2404,18 @@ function loadResults(keyword, reset = false){
         paintListings(data);
     })
     .catch((err) => {
-        if (requestId !== headerSearchRequestId || err.name === 'AbortError') {
-            if (requestId === headerSearchRequestId && reset) {
+        if (requestId !== headerSearchRequestId) {
+            return;
+        }
+        if (err.name === 'AbortError') {
+            if (requestController._serikAbortReason === 'timeout' && reset) {
                 const listingEl = document.getElementById('listingResults');
-                if (listingEl && /Searching/i.test(listingEl.textContent || '')) {
+                if (listingEl) {
                     listingEl.innerHTML =
                         '<div style="padding:12px;color:#666;">Search timed out. Please try again.</div>';
+                }
+                if (currentKeyword === keyword) {
+                    currentKeyword = '';
                 }
             }
             return;
@@ -2341,10 +2429,10 @@ function loadResults(keyword, reset = false){
         }
     })
     .finally(() => {
+        clearTimeout(searchTimeoutId);
         if (requestId !== headerSearchRequestId) {
             return;
         }
-        clearTimeout(searchTimeoutId);
         loader.style.display = 'none';
         dropdown.style.display = 'block';
     });
@@ -2388,24 +2476,28 @@ function renderHeaderSearchResults(keyword, reset, cityHTML, data, isMlsKey) {
 
         addressHTML += `
             <div class="location-item address-item">
-                <a href="${buildPropertyUrl(item)}" style="width: 100%" class="${blurClass}">📍 ${displayAddress}${unitBadge}</a>
+                <a href="${buildPropertyUrl(item)}" style="width: 100%">${headerLocIcon('pin')}<span>${displayAddress}${unitBadge}</span></a>
             </div>
         `;
 
         const loginOverlay = (!isLoggedIn && isSoldListing(item))
-            ? `<div class="property-login-overlay" style="position:relative;inset:auto;background:rgba(0,0,0,0.55);margin:8px 0;padding:16px;border-radius:8px;">
-                    <div class="property-login-overlay-content text-center">
-                        <p class="property-login-overlay-caption" style="color:#fff;font-size:13px;line-height:1.5;margin-bottom:12px;">
-                            Local real estate board's rules require you to validate login to see this property.
-                            <a href="#modalLogin" data-bs-toggle="modal" style="color:#fff;font-weight:600;text-decoration:underline;">(Full Details Here)</a>
-                        </p>
-                        <a href="#modalLogin" data-bs-toggle="modal" class="btn btn-light fw-bold">Confirm Login</a>
-                    </div>
+            ? `<div class="hs-sold-login">
+                    <p class="hs-sold-login__text">
+                        Local real estate board's rules require you to validate login to see this property.
+                        <a href="#modalLogin" data-bs-toggle="modal">Full details</a>
+                    </p>
+                    <a href="#modalLogin" data-bs-toggle="modal" class="hs-sold-login__btn">Confirm Login</a>
                </div>`
+            : '';
+
+        const guestSold = !isLoggedIn && isSoldListing(item);
+        const clearAddress = guestSold
+            ? `<a class="hs-search-address" href="${buildPropertyUrl(item)}">${displayAddress}${unitBadge}</a>`
             : '';
 
         listingsHTML += `
             ${loginOverlay}
+            ${clearAddress}
             <a href="${buildPropertyUrl(item)}" style="width:100%;display:block;" class="${blurClass}">
                 <div class="listing-item">
                     <img src="${item.MediaURL}"
@@ -2420,7 +2512,7 @@ function renderHeaderSearchResults(keyword, reset, cityHTML, data, isMlsKey) {
                             <div class="price">$${Number(item.ListPrice || 0).toLocaleString()}</div>
                             <p class="listing-item__status">${statusLabel}</p>
                         </div>
-                        <div class="listing-item__address">${displayAddress}${unitBadge}</div>
+                        ${guestSold ? '' : `<div class="listing-item__address">${displayAddress}${unitBadge}</div>`}
                         <div class="listing-item__meta-row">
                             <p class="listing-item__type">${item.PropertySubType || ''}</p>
                             <small class="listing-item__facts">
@@ -2468,67 +2560,58 @@ function renderHeaderSearchResults(keyword, reset, cityHTML, data, isMlsKey) {
 
 
 
+let headerDropdownImageToken = 0;
+
+function stopHeaderDropdownImages() {
+    headerDropdownImageToken++;
+}
+
 function loadImages() {
+    const token = ++headerDropdownImageToken;
+    const imgs = Array.from(document.querySelectorAll('#searchDropdown .property-image'));
+    const placeholder = @json(\App\Support\SerikMediaUrl::placeholder());
 
-    document.querySelectorAll(".property-image").forEach(img => {
-
-        const listingKey = img.dataset.key;
-
-        // Skip if already loaded successfully
-        if (img.dataset.loaded === 'true') return;
-
-        if (img.complete && img.naturalWidth > 0 && !img.src.includes('placeholder.png')) {
-            img.dataset.loaded = 'true';
+    function step(index) {
+        if (token !== headerDropdownImageToken || index >= imgs.length) {
             return;
         }
 
-        if (!listingKey) {
+        const img = imgs[index];
+        const listingKey = img.dataset.key;
+        const alreadyShown = img.complete && img.naturalWidth > 0 && !String(img.src || '').includes('placeholder.png');
+
+        if (!listingKey || img.dataset.loaded === 'true' || alreadyShown) {
+            if (alreadyShown) {
+                img.dataset.loaded = 'true';
+            }
+            step(index + 1);
             return;
         }
 
         const origin = window.location.origin.replace(/\/$/, '');
-        const proxyUrl = origin + '/storage/properties/treb/' + encodeURIComponent(String(listingKey).toUpperCase()) + '/cover.webp';
+        const proxyUrl = origin + '/storage/properties/treb/' + encodeURIComponent(String(listingKey).toUpperCase()) + '/cover.webp?local=1';
 
-        if (!img.src.includes('/storage/properties/treb/') && img.src !== proxyUrl) {
-            img.src = proxyUrl;
+        function advance() {
+            if (token !== headerDropdownImageToken) {
+                return;
+            }
+            step(index + 1);
         }
 
-        if (img.dataset.fetchBound !== '1') {
-            img.dataset.fetchBound = '1';
-            img.addEventListener('error', function onImgError() {
-                if (img.dataset.loaded === 'true') {
-                    return;
-                }
-                fetch(`/api/v1/property-image/${listingKey}`)
-                    .then(res => res.json())
-                    .then(data => {
-                        const imgUrl = data.media || (Array.isArray(data.images) ? data.images[0] : '');
-                        if (imgUrl) {
-                            img.onload = () => {
-                                img.style.transition = 'opacity 0.3s ease';
-                                img.style.opacity = '1';
-                            };
-                            img.style.opacity = '1';
-                            img.src = imgUrl;
-                            if (img.complete && img.naturalWidth > 0) {
-                                img.style.opacity = '1';
-                            }
-                        } else if (!img.src.includes('placeholder.png')) {
-                            img.onerror = null;
-                            img.src = '{{ \App\Support\SerikMediaUrl::placeholder() }}';
-                        }
-                        img.dataset.loaded = 'true';
-                    })
-                    .catch(() => {
-                        img.dataset.loaded = 'true';
-                    });
-            }, { once: true });
-        }
-
-        if (img.complete && img.naturalWidth > 0) {
+        img.addEventListener('load', advance, { once: true });
+        img.addEventListener('error', function onImgError() {
+            if (!String(img.src || '').includes('placeholder.png')) {
+                img.onerror = null;
+                img.src = placeholder;
+            }
             img.dataset.loaded = 'true';
-        }
-    });
+            advance();
+        }, { once: true });
+
+        img.src = proxyUrl;
+    }
+
+    step(0);
 }
 
 
@@ -2551,17 +2634,31 @@ loadMoreBtn.addEventListener("click", function(){
 
 if (clearBtn) {
 clearBtn.addEventListener("click", function(){
-if (loader) {
-loader.style.display = "none";
-}
+        stopHeaderDropdownImages();
+        cancelHeaderSearch('clear');
+        clearTimeout(typingTimer);
+        currentKeyword = '';
+        skip = 0;
+        headerSearchRequestId++;
+        if (loader) {
+            loader.style.display = "none";
+        }
         if (dropdown) {
-        dropdown.style.display = "none";
+            dropdown.style.display = "none";
+        }
+        const locationEl = document.getElementById('locationResults');
+        const listingEl = document.getElementById('listingResults');
+        if (locationEl) {
+            locationEl.innerHTML = '';
+        }
+        if (listingEl) {
+            listingEl.innerHTML = '';
         }
         const smartInputEl = document.getElementById("smartInput");
         if (smartInputEl) {
-            smartInputEl.value='';
+            smartInputEl.value = '';
+            smartInputEl.focus();
         }
-
 });
 }
 

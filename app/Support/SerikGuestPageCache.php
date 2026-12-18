@@ -16,7 +16,7 @@ final class SerikGuestPageCache
     /** Shorter TTL when property HTML was cached before census warmed. */
     public const TTL_PROPERTY_COLD_CENSUS = 60;
 
-    public const VERSION = 'v38';
+    public const VERSION = 'v42';
 
     /**
      * Exact path prefixes (no trailing slash) eligible for guest HTML cache.

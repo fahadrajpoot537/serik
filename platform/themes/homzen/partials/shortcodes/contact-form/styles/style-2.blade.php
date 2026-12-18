@@ -429,6 +429,30 @@
     font-weight: 600;
     color: #0f172a;
 }
+.estimate-sold-summary {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.55rem;
+    margin: 0 0 0.85rem;
+}
+.estimate-sold-summary div {
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    padding: 0.55rem 0.7rem;
+}
+.estimate-sold-summary span {
+    display: block;
+    color: #64748b;
+    font-size: 11px;
+}
+.estimate-sold-summary strong {
+    color: #0f172a;
+    font-size: 14px;
+}
+@media (min-width: 768px) {
+    .estimate-sold-summary { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+}
 .estimate-history__empty {
     font-size: 13px;
     color: #64748b;
@@ -1680,14 +1704,62 @@ function serikInitHomeEvalAddressSuggest() {
     let lastDomBaseline = 45;
     let lastDomEstimate = 0;
 
+    function cell(value) {
+        if (value === null || value === undefined || value === '') {
+            return '—';
+        }
+        return escapeHtml(value);
+    }
+
+    function renderSoldComparables(payload) {
+        const rows = Array.isArray(payload && payload.comparables)
+            ? payload.comparables.filter((row) => row && row.sold_price)
+            : [];
+        const summary = (payload && payload.sold_summary) || {};
+        const months = summary.months || (payload && payload.search && payload.search.months) || 12;
+        if (!rows.length) {
+            return `<div class="estimate-history"><h4>Recently Sold Comparable Properties</h4><p class="estimate-history__empty">No similar sold homes were found close enough to price this property.</p></div>`;
+        }
+        const body = rows.map((row) => `<tr>
+            <td>${cell(row.address)}</td>
+            <td class="eh-price">${row.sold_price != null ? money(row.sold_price) : '—'}</td>
+            <td>${cell(row.sold_date)}</td>
+            <td>${cell(row.beds)}</td>
+            <td>${cell(row.beds_partial)}</td>
+            <td>${cell(row.baths)}</td>
+            <td>${cell(row.garage)}</td>
+            <td>${row.sqft ? escapeHtml(row.sqft) : '—'}</td>
+            <td>${cell(row.type)}</td>
+            <td>${cell(row.lot_width)}</td>
+            <td>${cell(row.lot_depth)}</td>
+        </tr>`).join('');
+        return `<div class="estimate-history">
+            <h4>Recently Sold Comparable Properties</h4>
+            <p class="estimate-history__sub">${rows.length} similar ${rows.length === 1 ? 'sale' : 'sales'} from TREB in the last ${months} months. Lot size is left blank when TREB did not store it on the sold listing.</p>
+            <div class="estimate-sold-summary">
+                <div><span>Average sold price</span><strong>${summary.average_sold_price != null ? money(summary.average_sold_price) : '—'}</strong></div>
+                <div><span>Lowest sold price</span><strong>${summary.lowest_sold_price != null ? money(summary.lowest_sold_price) : '—'}</strong></div>
+                <div><span>Highest sold price</span><strong>${summary.highest_sold_price != null ? money(summary.highest_sold_price) : '—'}</strong></div>
+                <div><span>Comparable sales</span><strong>${rows.length}</strong></div>
+                <div><span>Estimated market value</span><strong>${payload && payload.estimate ? money(payload.estimate) : '—'}</strong></div>
+            </div>
+            <table class="estimate-history__table">
+                <thead><tr>
+                    <th>Address</th><th>Sold price</th><th>Sold date</th><th>Bed</th><th>Partial</th><th>Bath</th><th>Garage</th><th>Sqft</th><th>Type</th><th>Lot width</th><th>Lot depth</th>
+                </tr></thead>
+                <tbody>${body}</tbody>
+            </table>
+        </div>`;
+    }
+
     function renderListingHistory(history, address) {
         const rows = Array.isArray(history) ? history : [];
         if (!rows.length) {
             return `<div class="estimate-history"><h4>Listing History</h4><p class="estimate-history__empty">No prior MLS events found for this address yet.</p></div>`;
         }
         const sub = address
-            ? `<p class="estimate-history__sub">Buy/sell/lease history for <strong>${escapeHtml(address)}</strong> only (this unit)</p>`
-            : '';
+            ? `<p class="estimate-history__sub">Full listing history for <strong>${escapeHtml(address)}</strong>. Every TREB sale on record, not limited to 3 months.</p>`
+            : `<p class="estimate-history__sub">Full listing history. Every TREB sale on record, not limited to 3 months.</p>`;
         const body = rows.map((h) => {
             const start = h.date_start || h.date || '—';
             const end = h.date_end || '—';
@@ -1766,14 +1838,21 @@ function serikInitHomeEvalAddressSuggest() {
                 : '';
             const history = Array.isArray(payload && payload.listing_history) ? payload.listing_history : [];
             const historyHtml = renderListingHistory(history, payload && payload.address);
-            resultBox.innerHTML = `<p class="estimate-note">${escapeHtml((payload && payload.message) || 'No estimate available yet.')}</p>${suggestionHtml}${historyHtml}`;
+            const soldHtml = renderSoldComparables(payload || {});
+            resultBox.innerHTML = `<p class="estimate-note">${escapeHtml((payload && payload.message) || 'No estimate available yet.')}</p>${suggestionHtml}${soldHtml}${historyHtml}`;
             return;
         }
         ambiguousSuggestions = [];
         resultBox.classList.remove('is-error');
         const isAsking = payload.basis === 'asking_price_indication';
+        const isSubjectSale = payload.basis === 'subject_sale';
         const history = Array.isArray(payload.listing_history) ? payload.listing_history : [];
-        const basisLabel = isAsking ? 'Active asking prices (not sold)' : 'Verified sold comparables';
+        const basisLabel = isSubjectSale
+            ? 'This home\'s TREB sale'
+            : (isAsking ? 'Active asking prices (not sold)' : 'Verified sold comparables');
+        const saleNote = isSubjectSale && payload.message
+            ? `<p class="estimate-note">${escapeHtml(payload.message)}</p>`
+            : '';
         const mid = Number(payload.estimate) || 0;
         const low = Number(payload.low) || mid;
         const high = Number(payload.high) || mid;
@@ -1787,6 +1866,7 @@ function serikInitHomeEvalAddressSuggest() {
 
         resultBox.innerHTML = `
             <span class="estimate-basis ${isAsking ? 'is-asking' : ''}">${escapeHtml(basisLabel)}</span>
+            ${saleNote}
             <div class="estimate-scale" aria-label="Estimated value range">
                 <div class="estimate-scale__rail" aria-hidden="true"></div>
                 <div class="estimate-scale__marks">
@@ -1824,6 +1904,7 @@ function serikInitHomeEvalAddressSuggest() {
                 </div>
             </div>
             <div class="estimate-beta">${escapeHtml(payload.disclaimer || 'This automated estimate is a starting point only — not a certified appraisal.')}</div>
+            ${renderSoldComparables(payload)}
             ${historyHtml}
         `;
 
@@ -1864,7 +1945,10 @@ function serikInitHomeEvalAddressSuggest() {
         setFieldValue('garage', data.ParkingTotal, { allowZero: true });
         const sqftRaw = data.LivingAreaRange;
         setFieldValue('sqft', sqftRaw ? formatSquareFootageDisplay(sqftRaw) : '');
-        setFieldValue('tax', data.TaxAnnualAmount, { allowZero: false });
+        const taxAmount = data.TaxAnnualAmount;
+        setFieldValue('tax', (taxAmount !== null && taxAmount !== undefined && taxAmount !== '' && Number(taxAmount) > 0)
+            ? Number(taxAmount).toLocaleString('en-CA', { maximumFractionDigits: 0 })
+            : '', { allowZero: false });
         matchPropertyType(data.PropertySubType);
         setFieldValue('lot-width', data.LotWidth, { allowZero: false });
         setFieldValue('lot-depth', data.LotDepth, { allowZero: false });
@@ -2054,12 +2138,25 @@ function serikInitHomeEvalAddressSuggest() {
         const params = new URLSearchParams({
             address: address,
             bedrooms: document.getElementById("bedrooms")?.value || '0',
+            bedrooms_partial: document.getElementById("bedrooms-below")?.value || '0',
             bathrooms: document.getElementById("bathrooms")?.value || '0',
             sqft: document.getElementById("sqft")?.value || '',
             property_type: document.getElementById("property-type")?.value || '',
             // Skip Groq on the critical path — numbers render faster; explanation is optional.
             include_ai: '0'
         });
+        const garageValue = document.getElementById("garage")?.value;
+        if (garageValue !== undefined && garageValue !== '') {
+            params.set('garage', garageValue);
+        }
+        const lotWidth = document.getElementById("lot-width")?.value;
+        const lotDepth = document.getElementById("lot-depth")?.value;
+        if (lotWidth) {
+            params.set('lot_width', String(lotWidth).replace(/[^0-9.]/g, ''));
+        }
+        if (lotDepth) {
+            params.set('lot_depth', String(lotDepth).replace(/[^0-9.]/g, ''));
+        }
         fetch(`/api/v1/home-evaluation?${params.toString()}`)
             .then(async (res) => {
                 const data = await res.json().catch(() => null);

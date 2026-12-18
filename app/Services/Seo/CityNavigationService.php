@@ -47,7 +47,7 @@ final class CityNavigationService
         $communityKey = $community !== '' ? md5(mb_strtolower($community)) : 'none';
 
         return Cache::remember(
-            "seo_nav:v9:properties:{$slug}:{$communityKey}",
+            "seo_nav:v17:properties:{$slug}:{$communityKey}",
             $ttl,
             fn () => $this->buildPropertiesLayout($city, $community !== '' ? $community : null)
         );
@@ -310,13 +310,17 @@ final class CityNavigationService
     {
         $prefix = $city?->name ?? 'Ontario';
 
-        return [
-            $this->link('Ontario houses for sale', SeoLandingUrl::ontarioRealEstate()),
+        $links = [];
+        if ($city === null) {
+            $links[] = $this->link('Ontario houses for sale', SeoLandingUrl::ontarioRealEstate());
+        }
+
+        return array_merge($links, [
             $this->link("{$prefix} open houses for sale", SeoLandingUrl::openHouses($city)),
             $this->link("{$prefix} houses for sale", SeoLandingUrl::housesForSale($city)),
             $this->link("{$prefix} townhouses for sale", SeoLandingUrl::townhousesForSale($city)),
             $this->link("{$prefix} condos for sale", SeoLandingUrl::condosForSale($city)),
-        ];
+        ]);
     }
 
     /**

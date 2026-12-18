@@ -13,7 +13,7 @@ class PropertyDetailPayloadService
         $isAuthenticated = auth('account')->check() || auth()->check();
         $isLocked = $property->isSoldHistory() && ! $isAuthenticated;
 
-        $cacheKey = 'serik_property_detail_payload_v2_' . $property->getKey() . '_' . ($isAuthenticated ? 'auth' : 'guest') . '_' . ($isIframe ? 'iframe' : 'full');
+        $cacheKey = 'serik_property_detail_payload_v4_' . $property->getKey() . '_' . ($isAuthenticated ? 'auth' : 'guest') . '_' . ($isIframe ? 'iframe' : 'full');
 
         return \App\Support\SerikCache::remember(
             $cacheKey,

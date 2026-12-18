@@ -85,6 +85,18 @@ class HomeValuationService
                 $subject['type'] = $type;
             }
         }
+        if (array_key_exists('bedrooms_partial', $input) && $input['bedrooms_partial'] !== '' && $input['bedrooms_partial'] !== null) {
+            $subject['beds_partial'] = max(0, (int) $input['bedrooms_partial']);
+        }
+        if (array_key_exists('garage', $input) && $input['garage'] !== '' && $input['garage'] !== null) {
+            $subject['garage'] = max(0, (int) $input['garage']);
+        }
+        if (array_key_exists('lot_width', $input) && $input['lot_width'] !== '' && $input['lot_width'] !== null) {
+            $subject['lot_width'] = (float) $input['lot_width'];
+        }
+        if (array_key_exists('lot_depth', $input) && $input['lot_depth'] !== '' && $input['lot_depth'] !== null) {
+            $subject['lot_depth'] = (float) $input['lot_depth'];
+        }
 
         // Live AMP ingest often lands with lat/lng=0 — geocode so sold-comp search can run.
         $subject = $this->ensureSubjectCoordinates($subject);
@@ -108,39 +120,24 @@ class HomeValuationService
             ];
         }
 
+        $subject = $this->applyTrebSaleToSubject($subject);
         $compSearch = $this->findSoldComparables($subject);
         $valuation = null;
 
-        $asking = null;
         $soldCount = count($compSearch['comps']);
-        $soldRadius = (float) ($compSearch['radius_km'] ?? 99);
-        if ($soldCount >= (int) config('home_valuation.min_comps', 3)) {
+        $windowMonths = (int) ($compSearch['months'] ?? 3);
+        if ($soldCount >= 1) {
             $valuation = $this->calculateFromSoldComps($subject, $compSearch);
-            // Skip asking fetch when local solds already price the home — saves a geo query.
-            $needAskingWiden = $soldCount < 6 || $soldRadius > 2.5;
-            if ($needAskingWiden) {
-                $asking = $this->findAskingComparables(
-                    $subject,
-                    min(3.5, max(1.25, $soldRadius)),
-                    (int) ($compSearch['months'] ?? 12)
-                );
-                $valuation = $this->widenHighWithAsking($valuation, $subject, $asking);
-            }
-        } else {
-            $asking = $this->findAskingComparables($subject, $compSearch['radius_km'] ?? 5.0, $compSearch['months'] ?? 18);
-            if (count($asking['comps']) >= (int) config('home_valuation.min_comps', 3)) {
-                $valuation = $this->calculateFromAskingComps($subject, $asking);
-            }
         }
 
-        $history = $this->listingHistoryForSubject($subject);
+        $history = $this->overlayTrebSaleOnHistory($this->listingHistoryForSubject($subject), $subject);
 
         if ($valuation === null) {
             $valuation = [
                 'ok' => false,
                 'status' => 'insufficient_data',
                 'basis' => null,
-                'message' => 'Not enough verified nearby sold comparables (or active listings) were found to produce a reliable estimate. A local agent review is recommended.',
+                'message' => 'No similar homes sold in the last ' . $windowMonths . ' months were found close enough to price this property. A local agent review is recommended.',
                 'comps_count' => count($compSearch['comps']),
                 'search' => [
                     'radius_km' => $compSearch['radius_km'] ?? null,
@@ -164,9 +161,6 @@ class HomeValuationService
 
         // Active For Sale neighbours as property cards (UI) — not the sold-comp table.
         $cardRadius = (float) ($compSearch['radius_km'] ?? 3.5);
-        if ($asking !== null && isset($asking['radius_km'])) {
-            $cardRadius = (float) $asking['radius_km'];
-        }
         $valuation['for_sale'] = $this->nearbyForSaleCards(
             $subject,
             min(4.0, max(1.5, $cardRadius)),
@@ -516,7 +510,7 @@ class HomeValuationService
     {
         return [
             'id', 'name', 'external_id', 'number_bedroom', 'number_bathroom',
-            'BedroomsBelowGrade', 'PropertySubType', 'type', 'square', 'price',
+            'BedroomsBelowGrade', 'CoveredSpaces', 'PropertySubType', 'type', 'square', 'price',
             'ClosePrice', 'MlsStatus', 'TransactionType', 'latitude', 'longitude',
             'close_date', 'listing_contract_date',
         ];
@@ -546,7 +540,11 @@ class HomeValuationService
             // Full MLS name (with city) — used for city-aware matching / history.
             'match_address' => $fullName !== '' ? $fullName : $address,
             'beds' => (int) ($item->number_bedroom ?? 0),
+            'beds_partial' => (int) ($item->BedroomsBelowGrade ?? 0),
             'baths' => (int) ($item->number_bathroom ?? 0),
+            'garage' => isset($item->CoveredSpaces) && $item->CoveredSpaces !== null && $item->CoveredSpaces !== ''
+                ? (int) $item->CoveredSpaces
+                : null,
             'sqft' => $this->valuationSqft($item->square ?? null),
             'type' => trim((string) ($item->PropertySubType ?? $item->type ?? '')),
             'list_price' => (float) ($item->price ?? 0),
@@ -820,7 +818,7 @@ class HomeValuationService
      */
     private function querySameBuildingSoldComps(array $subject, float $lat, float $lng): array
     {
-        $months = 24;
+        $months = (int) (config('home_valuation.months_steps')[0] ?? 12);
         $since = now()->subMonths($months)->startOfDay();
         $minPrice = (float) config('home_valuation.min_sold_price', 50000);
         $street = $this->extractStreetNumber((string) ($subject['address'] ?? ''));
@@ -829,7 +827,8 @@ class HomeValuationService
         $rows = DB::table('re_properties')
             ->select([
                 'id', 'name', 'external_id', 'ClosePrice', 'close_date', 'price',
-                'number_bedroom', 'number_bathroom', 'square', 'PropertySubType',
+                'number_bedroom', 'number_bathroom', 'BedroomsBelowGrade', 'CoveredSpaces',
+                'square', 'PropertySubType',
                 'latitude', 'longitude', 'MlsStatus', 'TransactionType', 'listing_contract_date',
             ])
             ->where('moderation_status', 'approved')
@@ -842,7 +841,7 @@ class HomeValuationService
             ->whereBetween('longitude', [$lng - 0.00012, $lng + 0.00012])
             ->when(! empty($subject['id']), fn ($q) => $q->where('id', '<>', (int) $subject['id']))
             ->orderByDesc('close_date')
-            ->limit(40)
+            ->limit(80)
             ->get()
             ->all();
 
@@ -909,49 +908,76 @@ class HomeValuationService
         $since = now()->subMonths($months)->startOfDay();
         $until = now()->endOfDay();
         $minPrice = (float) config('home_valuation.min_sold_price', 50000);
-        $candidateLimit = (int) config('home_valuation.candidate_limit', 220);
-        $minComps = (int) config('home_valuation.min_comps', 3);
+        $pageSize = max(50, (int) config('home_valuation.candidate_limit', 250));
+        $maxPages = max(1, (int) config('home_valuation.candidate_max_pages', 8));
+        $minComps = (int) config('home_valuation.min_comps', 1);
 
         // Force map-bounds index — without it MySQL picks close_date and scans ~160k sold rows.
         $forceIndex = DB::connection()->getDriverName() === 'mysql'
             ? ' FORCE INDEX (idx_re_properties_map_bounds)'
             : '';
-        $rows = DB::select(
-            'SELECT id, name, external_id, ClosePrice, close_date, price,
-                    number_bedroom, number_bathroom, square, PropertySubType,
-                    latitude, longitude, MlsStatus, TransactionType, listing_contract_date
-             FROM re_properties' . $forceIndex . '
-             WHERE moderation_status = ?
-               AND MlsStatus IN (' . implode(',', array_fill(0, count(self::SOLD_STATUSES), '?')) . ')
-               AND TransactionType = ?
-               AND ClosePrice >= ?
-               AND close_date IS NOT NULL
-               AND close_date BETWEEN ? AND ?
-               AND latitude BETWEEN ? AND ?
-               AND longitude BETWEEN ? AND ?
-               AND latitude <> 0
-               AND longitude <> 0
-               AND id <> ?
-               AND (external_id IS NULL OR external_id <> ?)
-             ORDER BY close_date DESC
-             LIMIT ' . (int) $candidateLimit,
-            array_merge(
-                ['approved'],
-                self::SOLD_STATUSES,
-                [
-                    'For Sale',
-                    $minPrice,
-                    $since->toDateTimeString(),
-                    $until->toDateTimeString(),
-                    $lat - $deltaLat,
-                    $lat + $deltaLat,
-                    $lng - $deltaLng,
-                    $lng + $deltaLng,
-                    (int) ($subject['id'] ?? 0),
-                    (string) ($subject['external_id'] ?? ''),
-                ]
-            )
-        );
+        $rows = [];
+        $cursorDate = null;
+        $cursorId = null;
+        for ($page = 0; $page < $maxPages; $page++) {
+            $cursorSql = '';
+            $cursorParams = [];
+            if ($cursorDate !== null) {
+                $cursorSql = ' AND (close_date < ? OR (close_date = ? AND id < ?))';
+                $cursorParams = [$cursorDate, $cursorDate, $cursorId];
+            }
+            $pageRows = DB::select(
+                'SELECT id, name, external_id, ClosePrice, close_date, price,
+                        number_bedroom, number_bathroom, BedroomsBelowGrade, CoveredSpaces,
+                        square, PropertySubType,
+                        latitude, longitude, MlsStatus, TransactionType, listing_contract_date
+                 FROM re_properties' . $forceIndex . '
+                 WHERE moderation_status = ?
+                   AND MlsStatus IN (' . implode(',', array_fill(0, count(self::SOLD_STATUSES), '?')) . ')
+                   AND TransactionType = ?
+                   AND ClosePrice >= ?
+                   AND close_date IS NOT NULL
+                   AND close_date BETWEEN ? AND ?
+                   AND latitude BETWEEN ? AND ?
+                   AND longitude BETWEEN ? AND ?
+                   AND latitude <> 0
+                   AND longitude <> 0
+                   AND id <> ?
+                   AND (external_id IS NULL OR external_id <> ?)'
+                   . $cursorSql . '
+                 ORDER BY close_date DESC, id DESC
+                 LIMIT ' . $pageSize,
+                array_merge(
+                    ['approved'],
+                    self::SOLD_STATUSES,
+                    [
+                        'For Sale',
+                        $minPrice,
+                        $since->toDateTimeString(),
+                        $until->toDateTimeString(),
+                        $lat - $deltaLat,
+                        $lat + $deltaLat,
+                        $lng - $deltaLng,
+                        $lng + $deltaLng,
+                        (int) ($subject['id'] ?? 0),
+                        (string) ($subject['external_id'] ?? ''),
+                    ],
+                    $cursorParams
+                )
+            );
+            foreach ($pageRows as $pageRow) {
+                $rows[] = $pageRow;
+            }
+            if (count($pageRows) < $pageSize) {
+                break;
+            }
+            $last = $pageRows[count($pageRows) - 1];
+            $cursorDate = (string) ($last->close_date ?? '');
+            $cursorId = (int) ($last->id ?? 0);
+            if ($cursorDate === '' || $cursorId < 1) {
+                break;
+            }
+        }
 
         // Beds/type family in PHP so MySQL keeps the map-bounds index path.
         // Never mix condo comps with detached/townhouse (main accuracy fix).
@@ -987,7 +1013,7 @@ class HomeValuationService
         $since = now()->subMonths($months)->startOfDay();
         $until = now()->endOfDay();
         $minPrice = (float) config('home_valuation.min_sold_price', 50000);
-        $candidateLimit = (int) config('home_valuation.candidate_limit', 220);
+        $candidateLimit = (int) config('home_valuation.max_comps_valuation_pool', 500);
 
         // FULLTEXT only — `name LIKE %city%` is a 20–60s table scan (no B-tree on name).
         $cityExpr = PropertyFulltextSearch::requiredTokenExpression($city);
@@ -998,7 +1024,8 @@ class HomeValuationService
         $q = DB::table('re_properties')
             ->select([
                 'id', 'name', 'external_id', 'ClosePrice', 'close_date', 'price',
-                'number_bedroom', 'number_bathroom', 'square', 'PropertySubType',
+                'number_bedroom', 'number_bathroom', 'BedroomsBelowGrade', 'CoveredSpaces',
+                'square', 'PropertySubType',
                 'latitude', 'longitude', 'MlsStatus', 'TransactionType', 'listing_contract_date',
             ])
             ->where('moderation_status', 'approved')
@@ -1413,6 +1440,18 @@ class HomeValuationService
             $weight = round(($distScore * 0.45) + ($sizeScore * 0.28) + ($recencyScore * 0.15) + $buildingBoost, 4);
             $ppsf = ($sqft > 0) ? ($price / $sqft) : null;
 
+            $partialBeds = (int) ($row->BedroomsBelowGrade ?? 0);
+            $garage = null;
+            if (isset($row->CoveredSpaces) && $row->CoveredSpaces !== null && $row->CoveredSpaces !== '') {
+                $garage = (int) $row->CoveredSpaces;
+            }
+            $subjectGarage = array_key_exists('garage', $subject) && $subject['garage'] !== null
+                ? (int) $subject['garage']
+                : null;
+            if ($subjectGarage !== null && $garage !== null && $subjectGarage === $garage) {
+                $weight += 0.05;
+            }
+
             $scored[] = [
                 'address' => $address,
                 'sold_price' => $sold ? (int) round($price) : null,
@@ -1422,9 +1461,13 @@ class HomeValuationService
                     : null,
                 'distance_km' => $distance !== null ? round($distance, 2) : null,
                 'beds' => (int) ($row->number_bedroom ?? 0),
+                'beds_partial' => $partialBeds > 0 ? $partialBeds : null,
                 'baths' => (int) ($row->number_bathroom ?? 0),
+                'garage' => $garage,
                 'sqft' => $sqft > 0 ? (int) round($sqft) : null,
                 'type' => trim((string) ($row->PropertySubType ?? '')),
+                'lot_width' => null,
+                'lot_depth' => null,
                 'ppsf' => $ppsf !== null ? (int) round($ppsf) : null,
                 'days_on_market' => $dom,
                 'weight' => $weight,
@@ -1492,7 +1535,6 @@ class HomeValuationService
     {
         $pool = $search['comps'];
         $subjectSqft = (float) ($subject['sqft'] ?? 0);
-        $displayLimit = (int) config('home_valuation.max_comps_used', 12);
 
         // Distance-weighted implied subject values. PPSF scaling is dampened when
         // comp size differs a lot — small townhouses often have higher $/sqft and
@@ -1535,52 +1577,16 @@ class HomeValuationService
             $method = 'Median of verified sold prices (area incomplete for PPSF).';
         }
 
-        // Recent MLS close on THIS address is the strongest signal (HouseSigma anchors here).
-        $anchor = $this->recentSubjectSaleAnchor($subject);
-        if ($anchor !== null && $estimate > 0) {
-            $aw = (float) $anchor['weight'];
-            $estimate = ((float) $anchor['price'] * $aw) + ($estimate * (1.0 - $aw));
-            $implied[] = (float) $anchor['price'];
-            sort($implied);
-            $method .= ' Recent MLS close price for this address is used as a primary market anchor.';
-        } elseif ($estimate > 0) {
-            // Active listing: soft-anchor to current list price (HS does this when no sale).
-            $listAnchor = $this->activeListPriceSoftAnchor($subject);
-            if ($listAnchor !== null) {
-                $lw = (float) $listAnchor['weight'];
-                $estimate = ((float) $listAnchor['price'] * $lw) + ($estimate * (1.0 - $lw));
-                $implied[] = (float) $listAnchor['price'];
-                sort($implied);
-                $method .= ' Current list price soft-anchors the mid estimate.';
-                $anchor = $listAnchor;
-            }
-        }
-
         $estimate = $this->roundCad($estimate);
         [$low, $high] = $this->rangeFromImplied($implied, $estimate);
 
-        // Keep the band realistic around a fresh subject sale / list anchor.
-        if ($anchor !== null) {
-            $ap = (float) $anchor['price'];
-            $isListOnly = (($anchor['source'] ?? '') === 'list');
-            $low = min($low, $this->roundCad($ap * ($isListOnly ? 0.92 : 0.90)));
-            $low = max($low, $this->roundCad(min($estimate, $ap) * ($isListOnly ? 0.88 : 0.78)));
-            $high = max($high, $this->roundCad($ap * ($isListOnly ? 1.12 : 1.06)));
-            $high = min($high, $this->roundCad(max($estimate, $ap) * ($isListOnly ? 1.18 : 1.22)));
-            if ($low > $estimate) {
-                $low = $this->roundCad($estimate * 0.92);
-            }
-            if ($high < $estimate) {
-                $high = $this->roundCad($estimate * 1.08);
-            }
-        }
-
         $confidence = $this->confidence(count($pool), $search, true);
-        if ($anchor !== null && ($anchor['months'] ?? 99) <= 12) {
-            $confidence['level'] = $confidence['level'] === 'low' ? 'medium' : $confidence['level'];
-            $confidence['reason'] = 'Recent sold price on this address anchors the estimate. ' . $confidence['reason'];
-        }
-        $displayComps = array_slice($pool, 0, $displayLimit);
+        $windowMonths = (int) ($search['months'] ?? (config('home_valuation.months_steps')[0] ?? 12));
+        $displayComps = $pool;
+        $soldPrices = array_values(array_filter(array_map(
+            static fn (array $c): float => (float) ($c['sold_price'] ?? 0),
+            $displayComps
+        ), static fn (float $price): bool => $price > 0));
 
         return [
             'ok' => true,
@@ -1592,7 +1598,14 @@ class HomeValuationService
             'currency' => 'CAD',
             'confidence' => $confidence['level'],
             'confidence_reason' => $confidence['reason'],
-            'comps_count' => count($pool),
+            'comps_count' => count($displayComps),
+            'sold_summary' => [
+                'count' => count($soldPrices),
+                'average_sold_price' => $soldPrices !== [] ? (int) round(array_sum($soldPrices) / count($soldPrices)) : null,
+                'lowest_sold_price' => $soldPrices !== [] ? (int) round(min($soldPrices)) : null,
+                'highest_sold_price' => $soldPrices !== [] ? (int) round(max($soldPrices)) : null,
+                'months' => $windowMonths,
+            ],
             'search' => [
                 'radius_km' => $search['radius_km'] ?? null,
                 'months' => $search['months'] ?? null,
@@ -1601,12 +1614,12 @@ class HomeValuationService
             ],
             'subject' => $this->publicSubject($subject),
             'comparables' => $displayComps,
-            'methodology' => $method . ' Only same property-class MLS sold statuses with ClosePrice ≥ $50,000 and close dates within the search window are used. Asking prices may widen the high end only.',
+            'methodology' => $method . ' Every similar MLS sale with ClosePrice ≥ $50,000 inside the last ' . $windowMonths . ' months is included. Asking prices are not used.',
             'evaluated_at' => now()->toIso8601String(),
             'disclaimer' => (string) config('home_valuation.disclaimer'),
             'city' => data_get(TrebPropertyHelper::parseLocationPartsFromAddress((string) ($subject['address'] ?? '')), 'City'),
             'address' => $subject['address'] ?? null,
-            'subject_sale_anchor' => $anchor,
+            'subject_sale_anchor' => null,
         ];
     }
 
@@ -1671,57 +1684,129 @@ class HomeValuationService
     }
 
     /**
-     * @return array{price: float, weight: float, months: float, date: string, source?: string}|null
+     * Local sold rows often keep the old conditional price and date. One TREB
+     * read replaces those with the board close when it is present.
+     *
+     * @param  array<string, mixed>  $subject
+     * @return array<string, mixed>
      */
-    private function recentSubjectSaleAnchor(array $subject): ?array
+    private function applyTrebSaleToSubject(array $subject): array
     {
-        $price = (float) ($subject['close_price'] ?? 0);
-        $dateRaw = $subject['close_date'] ?? null;
-        if ($price < 50000 || $dateRaw === null || $dateRaw === '') {
+        $amp = $this->trebSaleRecord((string) ($subject['external_id'] ?? ''));
+        if ($amp === null) {
+            return $subject;
+        }
+
+        $close = (float) ($amp['ClosePrice'] ?? 0);
+        if ($close >= 50000) {
+            $subject['close_price'] = $close;
+            $subject['_treb_close'] = true;
+        }
+        if (! empty($amp['CloseDate'])) {
+            $subject['close_date'] = $amp['CloseDate'];
+        }
+        if (! empty($amp['MlsStatus'])) {
+            $subject['mls_status'] = (string) $amp['MlsStatus'];
+        }
+        if (! empty($amp['ListingContractDate'])) {
+            $subject['listing_contract_date'] = $amp['ListingContractDate'];
+        }
+        $list = (float) ($amp['ListPrice'] ?? 0);
+        if ($list >= 50000) {
+            $subject['list_price'] = $list;
+        }
+
+        return $subject;
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    private function trebSaleRecord(string $listingKey): ?array
+    {
+        $listingKey = strtoupper(trim($listingKey));
+        if ($listingKey === '') {
             return null;
         }
 
-        $status = mb_strtolower((string) ($subject['mls_status'] ?? ''));
-        $tx = mb_strtolower((string) ($subject['transaction_type'] ?? ''));
-        if ($tx !== '' && str_contains($tx, 'lease')) {
-            return null;
+        $cacheKey = 'eval_treb_sale_v1_' . $listingKey;
+        $cached = Cache::get($cacheKey);
+        if (is_array($cached)) {
+            return $cached === [] ? null : $cached;
         }
-        if ($status !== '' && ! str_contains($status, 'sold') && ! str_contains($status, 'closed')) {
-            // Active listing row may still carry a prior ClosePrice — allow if dated.
-        }
+
+        $select = 'ListingKey,MlsStatus,ListPrice,ClosePrice,ListingContractDate,CloseDate';
+        $url = 'https://query.ampre.ca/odata/Property?'
+            . '$filter=' . rawurlencode("ListingKey eq '" . str_replace("'", "''", $listingKey) . "'")
+            . '&$top=1&$select=' . rawurlencode($select);
 
         try {
-            $closed = \Carbon\Carbon::parse((string) $dateRaw);
+            $payload = TrebPropertyHelper::ampGetFresh($url, 8, 1, 'all');
         } catch (Throwable) {
-            return null;
+            $payload = null;
         }
 
-        if ($closed->isFuture()) {
-            return null;
+        $record = is_array($payload) ? ($payload['value'][0] ?? null) : null;
+        $record = is_array($record) ? $record : [];
+        Cache::put($cacheKey, $record, $record === [] ? 600 : 1800);
+
+        return $record === [] ? null : $record;
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $history
+     * @param  array<string, mixed>  $subject
+     * @return list<array<string, mixed>>
+     */
+    private function overlayTrebSaleOnHistory(array $history, array $subject): array
+    {
+        if (empty($subject['_treb_close'])) {
+            return $history;
         }
 
-        $months = abs($closed->diffInDays(now())) / 30.4375;
-        if ($months > 24) {
-            return null;
+        $key = strtoupper(trim((string) ($subject['external_id'] ?? '')));
+        $price = (int) round((float) ($subject['close_price'] ?? 0));
+        if ($key === '' || $price < 50000) {
+            return $history;
         }
 
-        if ($months <= 6) {
-            $weight = 0.88;
-        } elseif ($months <= 12) {
-            $weight = 0.72;
-        } elseif ($months <= 18) {
-            $weight = 0.55;
-        } else {
-            $weight = 0.38;
+        $start = $this->formatOptionalDate($subject['listing_contract_date'] ?? null);
+        $end = $this->formatOptionalDate($subject['close_date'] ?? null);
+        $status = (string) ($subject['mls_status'] ?? 'Sold');
+        $event = $this->historyEventLabel($status, (string) ($subject['transaction_type'] ?? ''));
+
+        foreach ($history as $index => $row) {
+            if (strtoupper(trim((string) ($row['listing_id'] ?? ''))) !== $key) {
+                continue;
+            }
+            $history[$index]['price'] = $price;
+            $history[$index]['event'] = $event;
+            $history[$index]['status'] = $status;
+            if ($start !== null) {
+                $history[$index]['date_start'] = $start;
+                $history[$index]['date'] = $start;
+            }
+            if ($end !== null) {
+                $history[$index]['date_end'] = $end;
+            }
+
+            return $history;
         }
 
-        return [
+        array_unshift($history, [
+            'event' => $event,
+            'date_start' => $start,
+            'date_end' => $end,
+            'date' => $start,
             'price' => $price,
-            'weight' => $weight,
-            'months' => round($months, 1),
-            'date' => $closed->toDateString(),
-            'source' => 'sold',
-        ];
+            'status' => $status,
+            'transaction_type' => (string) ($subject['transaction_type'] ?? ''),
+            'listing_id' => $key,
+            'mls' => $key,
+            'source' => 'listing',
+        ]);
+
+        return $history;
     }
 
     /**
@@ -2250,6 +2335,23 @@ class HomeValuationService
             $rows = $rows->merge($byKey);
         }
 
+        // Same civic address in any year. No 3-month cutoff — that window is only for the estimate.
+        $streetName = trim((string) ($subjectParsed['street_name'] ?? ''));
+        if ($street !== null && $streetName !== '' && ! TrebPropertyHelper::isStreetSuffixWord($streetName)) {
+            try {
+                $byPrefix = DB::table('re_properties')
+                    ->select($historyCols)
+                    ->where('moderation_status', 'approved')
+                    ->where('name', 'like', $street . ' ' . $streetName . '%')
+                    ->orderByDesc('listing_contract_date')
+                    ->limit(40)
+                    ->get();
+                $rows = $rows->merge($byPrefix);
+            } catch (Throwable) {
+                // Prefix lookup is extra history. A slow or missing index must not blank the estimate.
+            }
+        }
+
         // Prefer map-pin lookup (indexed) over FULLTEXT for history — much faster.
         if (abs($lat) > 0.01 && abs($lng) > 0.01) {
             $byPin = DB::table('re_properties')
@@ -2368,12 +2470,111 @@ class HomeValuationService
             }
             $seen[$key] = true;
             $out[] = $e;
-            if (count($out) >= 12) {
+            if (count($out) >= 40) {
                 break;
             }
         }
 
+        $out = $this->mergeAmpAddressHistory($out, $subject, $matchAddress !== '' ? $matchAddress : $address);
+
         return $out;
+    }
+
+    /**
+     * Every TREB listing at this address, any year. The 3-month window is not applied here.
+     *
+     * @param  list<array<string, mixed>>  $events
+     * @param  array<string, mixed>  $subject
+     * @return list<array<string, mixed>>
+     */
+    private function mergeAmpAddressHistory(array $events, array $subject, string $address): array
+    {
+        $record = TrebPropertyHelper::enrichRecordAddress([
+            'UnparsedAddress' => $address,
+            'name' => $address,
+            'ListingKey' => $subject['external_id'] ?? null,
+        ]);
+        $streetNumber = trim((string) ($record['StreetNumber'] ?? ''));
+        $streetName = trim((string) ($record['StreetName'] ?? ''));
+        if ($streetNumber === '' || $streetName === '' || TrebPropertyHelper::isStreetSuffixWord($streetName)) {
+            return $events;
+        }
+
+        try {
+            $items = TrebPropertyHelper::fetchAmpListingsForAddressHistory($record, microtime(true) + 8);
+        } catch (Throwable) {
+            return $events;
+        }
+
+        $parsed = AddressNormalizer::parseQuery($address);
+        $indexByKey = [];
+        foreach ($events as $i => $event) {
+            $key = strtoupper(trim((string) ($event['listing_id'] ?? '')));
+            if ($key !== '') {
+                $indexByKey[$key] = $i;
+            }
+        }
+
+        foreach ($items as $item) {
+            if (! is_array($item)) {
+                continue;
+            }
+            $itemAddress = (string) ($item['UnparsedAddress'] ?? '');
+            if ($parsed && $itemAddress !== '' && ! AddressNormalizer::addressMatches($itemAddress, $parsed)) {
+                continue;
+            }
+            $key = strtoupper(trim((string) ($item['ListingKey'] ?? '')));
+            if ($key === '') {
+                continue;
+            }
+            $status = (string) ($item['MlsStatus'] ?? '');
+            $tx = (string) ($item['TransactionType'] ?? '');
+            $close = (float) ($item['ClosePrice'] ?? 0);
+            $list = (float) ($item['ListPrice'] ?? 0);
+            $price = $close >= 50000 ? (int) round($close) : ($list >= 50000 ? (int) round($list) : null);
+            $start = $this->formatOptionalDate($item['ListingContractDate'] ?? $item['OriginalEntryTimestamp'] ?? null);
+            $end = $this->formatOptionalDate($item['CloseDate'] ?? $item['PurchaseContractDate'] ?? $item['TerminatedDate'] ?? $item['ExpirationDate'] ?? null);
+            $row = [
+                'event' => $this->historyEventLabel($status, $tx),
+                'date_start' => $start,
+                'date_end' => $end,
+                'date' => $start,
+                'price' => $price,
+                'status' => $status,
+                'transaction_type' => $tx,
+                'listing_id' => $key,
+                'mls' => $key,
+                'source' => 'treb',
+            ];
+
+            if (isset($indexByKey[$key])) {
+                $existing = $events[$indexByKey[$key]];
+                if ($price !== null && (int) ($existing['price'] ?? 0) < 50000) {
+                    $events[$indexByKey[$key]]['price'] = $price;
+                }
+                if ($start !== null && empty($existing['date_start'])) {
+                    $events[$indexByKey[$key]]['date_start'] = $start;
+                    $events[$indexByKey[$key]]['date'] = $start;
+                }
+                if ($end !== null) {
+                    $events[$indexByKey[$key]]['date_end'] = $end;
+                }
+                if ($status !== '') {
+                    $events[$indexByKey[$key]]['event'] = $row['event'];
+                    $events[$indexByKey[$key]]['status'] = $status;
+                }
+                continue;
+            }
+
+            $events[] = $row;
+            $indexByKey[$key] = count($events) - 1;
+        }
+
+        usort($events, static function (array $a, array $b): int {
+            return strcmp((string) ($b['date_start'] ?? ''), (string) ($a['date_start'] ?? ''));
+        });
+
+        return array_slice($events, 0, 40);
     }
 
     private function historyEventLabel(string $status, string $transactionType): string

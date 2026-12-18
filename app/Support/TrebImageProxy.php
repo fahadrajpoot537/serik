@@ -106,7 +106,7 @@ final class TrebImageProxy
         return false;
     }
 
-    public static function stream(string $listingKey, string $filename, ?string $imageVal = null, ?int $maxWidth = null): Response
+    public static function stream(string $listingKey, string $filename, ?string $imageVal = null, ?int $maxWidth = null, bool $allowRemote = true): Response
     {
         $index = self::filenameToIndex($filename);
         if ($index === null) {
@@ -126,6 +126,10 @@ final class TrebImageProxy
         $saved = self::savedPublicFile($listingKey, $filename);
         if ($saved !== null) {
             return response()->file($saved, self::imageHeaders(self::guessContentType($saved, ''), immutable: true));
+        }
+
+        if (! $allowRemote) {
+            abort(404);
         }
 
         $remoteUrl = self::remoteUrlAtIndex($listingKey, $index, $imageVal);

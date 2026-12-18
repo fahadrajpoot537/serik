@@ -252,15 +252,21 @@
             <strong id="serikListingCount">{{ $propertyCount !== null ? number_format($propertyCount) : '—' }}</strong>
             <span id="serikListingCountLabel">
                 @php
-                    $countPlace = trim((string) ($seoNavCommunity ?? request('community') ?? ''));
+                    $countPlace = trim((string) ($seoNavCommunity ?? ''));
                     if ($countPlace === '') {
-                        $countPlace = trim((string) ($seoNavLocation ?? request('location') ?? ''));
+                        $countPlace = trim((string) request('community', ''));
+                    }
+                    if ($countPlace === '') {
+                        $countPlace = trim((string) ($seoNavLocation ?? ''));
+                    }
+                    if ($countPlace === '') {
+                        $countPlace = trim((string) request('location', ''));
                     }
                     if ($countPlace === '') {
                         $countPlace = 'Ontario';
                     }
                     if ($activeChips !== []) {
-                        $countLabelText = __('homes match your filters');
+                        $countLabelText = __('homes match your filters in :place', ['place' => $countPlace]);
                     } elseif ($isSoldFilter) {
                         $countLabelText = __('sold homes in :place', ['place' => $countPlace]);
                     } elseif ($isLeaseFilter) {
@@ -616,7 +622,7 @@ document.addEventListener('DOMContentLoaded', function () {
     let debounceTimer = null;
     let filterXhr = null;
 
-    const countPlace = @json(trim((string) ($seoNavCommunity ?? request('community') ?? $seoNavLocation ?? request('location') ?? 'Ontario')) ?: 'Ontario');
+    const countPlace = @json($countPlace);
 
     const formatPriceLabel = () => {
         const min = form.querySelector('input[name="min_price"]');
@@ -671,7 +677,7 @@ document.addEventListener('DOMContentLoaded', function () {
         wrap.classList.toggle('d-none', chips.length === 0);
         if (countLabel) {
             if (chips.length) {
-                countLabel.textContent = 'homes match your filters';
+                countLabel.textContent = 'homes match your filters in ' + countPlace;
             } else {
                 const tx = currentTx();
                 if (tx === 'sold') countLabel.textContent = 'sold homes in ' + countPlace;

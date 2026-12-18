@@ -9,12 +9,15 @@ return [
     */
 
     'min_sold_price' => 50_000,
-    'min_comps' => 3,
-    'max_comps_used' => 12,
-    'max_comps_valuation_pool' => 36,
-    'candidate_limit' => 280,
+    'min_comps' => 1,
+    // Safety ceiling only. The comparable table shows every similar sold row under this.
+    'max_comps_used' => 500,
+    'max_comps_valuation_pool' => 500,
+    'candidate_limit' => 250,
+    'candidate_max_pages' => 8,
 
     'radius_km_steps' => [1.25, 2.0, 3.5, 6.0],
+    // Search 12 months first, then 18 if the closer window is thin.
     'months_steps' => [12, 18],
 
     'bed_tolerance' => 1,

@@ -19,13 +19,21 @@ final class TrebWebpController extends Controller
             abort(404);
         }
 
-        // Same-origin proxy is allowed to call AMP (see shouldSkipRemoteAmpFetch).
-        app()->instance('serik.live_treb_fallback', true);
-
         $listingKey = strtoupper(trim($listingKey));
-        $property = Property::query()
-            ->where('external_id', $listingKey)
-            ->first(['image_val', 'external_id']);
+        // Header typeahead asks for a file already on disk. A remote AMP fetch
+        // here holds the only PHP worker and the next search never gets through.
+        $localOnly = $request->query('local') === '1';
+
+        if (! $localOnly) {
+            // Same-origin proxy is allowed to call AMP (see shouldSkipRemoteAmpFetch).
+            app()->instance('serik.live_treb_fallback', true);
+        }
+
+        $property = $localOnly
+            ? null
+            : Property::query()
+                ->where('external_id', $listingKey)
+                ->first(['image_val', 'external_id']);
 
         $w = $request->query('w');
         $maxWidth = is_numeric($w) ? TrebImageDerivative::normalizeWidth((int) $w) : null;
@@ -34,7 +42,8 @@ final class TrebWebpController extends Controller
             $listingKey,
             $filename,
             $property?->image_val,
-            $maxWidth
+            $maxWidth,
+            ! $localOnly
         );
     }
 }
