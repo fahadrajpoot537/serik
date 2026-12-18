@@ -214,7 +214,7 @@ class MlsStatusTest extends TestCase
         $this->assertStringContainsString("'MlsStatus'", $observer);
         $this->assertStringContainsString("'expire_date'", $observer);
         $this->assertStringContainsString('HomepageFeaturedCache::bump()', $observer);
-        $this->assertStringContainsString('homepage_fragment_html_v4:', $fragment);
+        $this->assertStringContainsString('homepage_fragment_html_v6:', $fragment);
         $this->assertStringContainsString('map_meili_v16_', $api);
         $this->assertStringContainsString('map_v31_', $api);
         $this->assertStringContainsString("'Cancelled', 'Canceled', 'Withdrawn'", $featured);
@@ -253,6 +253,13 @@ class MlsStatusTest extends TestCase
         $this->assertStringNotContainsString('PropertyHistory', $chunk);
         $this->assertStringNotContainsString('::query()', $chunk);
         $this->assertStringNotContainsString('DB::', $chunk);
+    }
+
+    public function test_toronto_central_district_does_not_split_listing_history_city(): void
+    {
+        $this->assertSame('toronto', \Theme\homzen\Supports\TrebPropertyHelper::normalizeCityForHistory('Toronto C14'));
+        $this->assertSame('toronto', \Theme\homzen\Supports\TrebPropertyHelper::normalizeCityForHistory('Toronto W05'));
+        $this->assertSame('toronto', \Theme\homzen\Supports\TrebPropertyHelper::normalizeCityForHistory('Toronto'));
     }
 
     public function test_frontend_config_is_the_single_js_mapping_source(): void

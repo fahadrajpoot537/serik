@@ -1211,7 +1211,8 @@ class TrebPropertyHelper
             return '';
         }
 
-        $city = preg_replace('/\s+(?:[ensw]\d+)$/i', '', $city) ?? $city;
+        // Toronto board districts include central codes ("Toronto C14"), not only E/N/S/W.
+        $city = preg_replace('/\s+[censw]\d+$/i', '', $city) ?? $city;
         $city = preg_replace('/[^a-z0-9]+/', ' ', $city) ?? $city;
 
         return trim(preg_replace('/\s+/', ' ', $city) ?? $city);
@@ -2322,7 +2323,7 @@ class TrebPropertyHelper
 
         // Brief cache: same address+unit is hit by detail + map popup.
         // v8: city-scoped, exact-token candidates (see boolean FULLTEXT pass below).
-        $cacheKey = 'serik_addr_hist_v8_' . md5(strtolower($streetNumber . '|' . $streetName . '|' . $unitNumber . '|' . $city));
+        $cacheKey = 'serik_addr_hist_v9_' . md5(strtolower($streetNumber . '|' . $streetName . '|' . $unitNumber . '|' . $city));
 
         return Cache::remember($cacheKey, 300, function () use ($streetNumber, $streetName, $unitNumber, $city) {
             $filterRows = function ($candidates) use ($streetNumber, $streetName, $unitNumber, $city) {
@@ -3570,7 +3571,7 @@ class TrebPropertyHelper
     {
         $listingKey = strtoupper(trim($listingKey));
         $authenticated = auth('account')->check() || auth()->check();
-        $cacheKey = 'treb_listing_history_detail_v11_' . $listingKey . ($authenticated ? '_auth' : '_guest');
+        $cacheKey = 'treb_listing_history_detail_v12_' . $listingKey . ($authenticated ? '_auth' : '_guest');
 
         $cached = Cache::get($cacheKey);
         if (is_array($cached) && $cached !== []) {
@@ -3608,7 +3609,7 @@ class TrebPropertyHelper
         $listingKey = strtoupper(trim($listingKey));
         $authenticated = auth('account')->check() || auth()->check();
         // v11: sold/leased history price uses ClosePrice; auth/guest keys stay split.
-        $cacheKey = 'treb_listing_history_detail_v11_' . $listingKey . ($authenticated ? '_auth' : '_guest');
+        $cacheKey = 'treb_listing_history_detail_v12_' . $listingKey . ($authenticated ? '_auth' : '_guest');
 
         $cached = Cache::get($cacheKey);
         if (is_array($cached)) {
@@ -4603,6 +4604,7 @@ class TrebPropertyHelper
             'treb_listing_history_detail_v9_',
             'treb_listing_history_detail_v10_',
             'treb_listing_history_detail_v11_',
+            'treb_listing_history_detail_v12_',
         ] as $prefix) {
             Cache::forget($prefix . $listingKey);
             Cache::forget($prefix . $listingKey . '_guest');
@@ -5264,6 +5266,7 @@ class TrebPropertyHelper
 
         $city = self::normalizeCityForHistory($record['City'] ?? null);
         Cache::forget('serik_addr_hist_v8_' . md5(strtolower($streetNumber . '|' . $streetName . '|' . $unitNumber . '|' . $city)));
+        Cache::forget('serik_addr_hist_v9_' . md5(strtolower($streetNumber . '|' . $streetName . '|' . $unitNumber . '|' . $city)));
 
         $unitHash = md5(json_encode([
             $record['StreetNumber'] ?? null,
@@ -5282,7 +5285,7 @@ class TrebPropertyHelper
             return;
         }
 
-        foreach (['treb_listing_history_v5_', 'treb_listing_history_v6_', 'treb_listing_history_detail_v6_', 'treb_listing_history_detail_v7_', 'treb_listing_history_detail_v8_', 'treb_listing_history_detail_v9_', 'treb_listing_history_detail_v10_', 'treb_listing_history_detail_v11_'] as $prefix) {
+        foreach (['treb_listing_history_v5_', 'treb_listing_history_v6_', 'treb_listing_history_detail_v6_', 'treb_listing_history_detail_v7_', 'treb_listing_history_detail_v8_', 'treb_listing_history_detail_v9_', 'treb_listing_history_detail_v10_', 'treb_listing_history_detail_v11_', 'treb_listing_history_detail_v12_'] as $prefix) {
             Cache::forget($prefix . $listingKey);
             Cache::forget($prefix . $listingKey . '_guest');
             Cache::forget($prefix . $listingKey . '_auth');

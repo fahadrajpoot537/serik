@@ -7847,10 +7847,10 @@ class PropertyController extends BaseController
             : TrebPropertyHelper::localPropertyArray($listingKey);
 
         // Serve cache/local history immediately — never block the HTTP request on AMP.
-        // Must use the same key as TrebPropertyHelper::fetchListingHistoryForDetail (v11)
+        // Must use the same key as TrebPropertyHelper::fetchListingHistoryForDetail (v12)
         // so background syncAddressHistoryForListing can replace the Fast stub.
         $authenticated = auth('account')->check() || auth()->check();
-        $detailCacheKey = 'treb_listing_history_detail_v11_' . $listingKey . ($authenticated ? '_auth' : '_guest');
+        $detailCacheKey = 'treb_listing_history_detail_v12_' . $listingKey . ($authenticated ? '_auth' : '_guest');
         $cached = Cache::get($detailCacheKey);
         if (is_array($cached)) {
             if ($authenticated && \Theme\homzen\Supports\TrebPropertyHelper::historyPayloadLooksGuestLocked($cached)) {

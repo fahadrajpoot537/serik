@@ -12,7 +12,7 @@ final class HomepageFragmentCache
 {
   private const VERSION_PREFIX = 'homepage_fragment_version_v1:';
 
-  private const CACHE_PREFIX = 'homepage_fragment_html_v4:';
+  private const CACHE_PREFIX = 'homepage_fragment_html_v6:';
 
   private const TTL_SECONDS = 3600;
 

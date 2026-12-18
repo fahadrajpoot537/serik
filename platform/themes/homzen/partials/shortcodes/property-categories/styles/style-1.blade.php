@@ -32,15 +32,25 @@
                         $propertySubTypes = \App\Support\RealEstateCountCache::propertySubTypeCounts($allowedTypes);
                     @endphp
 
-                    @foreach ($propertySubTypes as $categoryIndex => $category)
+                    @foreach ($propertySubTypes as $category)
                         @php
                             $seoUrl = url('/map') . '?subtypes=' . urlencode($category->PropertySubType);
-                            $label = $category->PropertySubType === 'Att/Row/Townhouse'
+                            $type = trim((string) $category->PropertySubType);
+                            $label = $type === 'Att/Row/Townhouse'
                                 ? 'Freehold Townhouse'
-                                : $category->PropertySubType;
+                                : $type;
+                            $categoryImageSlug = match ($type) {
+                                'Detached' => 'detached',
+                                'Semi-Detached' => 'semi-detached',
+                                'Att/Row/Townhouse' => 'freehold-townhouse',
+                                'Condo Townhouse' => 'condo-townhouse',
+                                'Condo Apartment' => 'condo-apartment',
+                                'Duplex' => 'duplex',
+                                default => 'detached',
+                            };
                         @endphp
                         <div class="swiper-slide">
-                            <a href="{{ $seoUrl }}" class="homeya-categories serik-hp-cat-card serik-hp-cat-card--{{ ($categoryIndex % 4) + 1 }}" title="{{ $category->PropertySubType }}">
+                            <a href="{{ $seoUrl }}" class="homeya-categories serik-hp-cat-card serik-hp-cat-card--{{ $categoryImageSlug }}" title="{{ $category->PropertySubType }}">
                                 <div class="content text-center serik-hp-cat-card__content">
                                     <span class="serik-hp-cat-card__count">{{ number_format((int) $category->total) }}</span>
                                     <h3 class="main-heading-cat">{{ $label }}</h3>
