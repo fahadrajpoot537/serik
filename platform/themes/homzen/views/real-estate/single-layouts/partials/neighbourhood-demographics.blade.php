@@ -565,7 +565,7 @@
                 if (res.json.status === 'warming') {
                     // Keep the loading line. Charts and metrics render when the cache is ready.
                     if (censusPolls++ < 90) {
-                        window.setTimeout(function () { loadCensus(true); }, 1000);
+                        window.setTimeout(function () { loadCensus(true); }, 400);
                         return;
                     }
                     renderError('Census data temporarily unavailable.');

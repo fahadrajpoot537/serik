@@ -907,7 +907,9 @@ class CanadaCensusService
             $chunks[] = $current;
         }
 
-        foreach ($chunks as $chunk) {
+        // One wave of parallel SDMX calls. Sequential chunks used to add a full
+        // StatCan round-trip per chart, so the page sat on "loading" for a minute.
+        foreach (array_chunk($chunks, 6) as $wave) {
             $elapsed = microtime(true) - $started;
             if ($elapsed >= $budgetSeconds || $this->secondsUntilDeadline(1) <= 0.5) {
                 Log::warning('census.profile.budget_stop', [
@@ -919,8 +921,6 @@ class CanadaCensusService
                 break;
             }
 
-            // After summary metrics land, only bail when almost out of time — leaving
-            // 6s unused used to drop Age/Education/Ethnicity chart chunks too often.
             if ($chunksCompleted >= $metricChunkCount && $values !== []) {
                 $left = min(
                     $budgetSeconds - $elapsed,
@@ -937,36 +937,38 @@ class CanadaCensusService
                 }
             }
 
-            $part = $this->fetchProfileChunk(
-                $dguid,
-                $chunk,
-                min(
-                    $budgetSeconds - (microtime(true) - $started),
-                    $this->secondsUntilDeadline(99)
-                ),
-                $base,
-                $level,
-                false
+            $remaining = min(
+                $budgetSeconds - (microtime(true) - $started),
+                $this->secondsUntilDeadline(99)
             );
-            if (! is_array($part) || (($part['counts'] ?? []) === [] && ($part['rates'] ?? []) === [])) {
-                $consecutiveFails++;
-                if ($consecutiveFails >= $maxFails) {
+            $parts = $this->fetchProfileChunksParallel($dguid, $wave, $remaining, $base, $level, false);
+            $waveFailed = 0;
+            foreach ($parts as $part) {
+                if (! is_array($part) || (($part['counts'] ?? []) === [] && ($part['rates'] ?? []) === [])) {
+                    $waveFailed++;
+
+                    continue;
+                }
+
+                $chunksCompleted++;
+                foreach (($part['counts'] ?? []) as $id => $val) {
+                    if (! array_key_exists($id, $values) || $values[$id] === null || $values[$id] === '') {
+                        $values[$id] = $val;
+                    }
+                }
+            }
+
+            if ($waveFailed > 0 && $values === []) {
+                $consecutiveFails += $waveFailed;
+                if ($consecutiveFails >= $maxFails || $level === 'da') {
                     Log::warning('census.profile.abort_after_fails', [
                         'dguid' => $dguid,
                         'level' => $level,
                     ]);
                     break;
                 }
-
-                continue;
-            }
-
-            $consecutiveFails = 0;
-            $chunksCompleted++;
-            foreach (($part['counts'] ?? []) as $id => $val) {
-                if (! array_key_exists($id, $values) || $values[$id] === null || $values[$id] === '') {
-                    $values[$id] = $val;
-                }
+            } else {
+                $consecutiveFails = 0;
             }
         }
 
@@ -1004,6 +1006,108 @@ class CanadaCensusService
         }
 
         return ['values' => $values, 'rates' => $rates];
+    }
+
+    /**
+     * Fetch several SDMX characteristic chunks at once. Wall time is one
+     * StatCan round-trip instead of one per chart.
+     *
+     * @param  list<list<string>>  $chunks
+     * @return list<array{counts: array<string, float|int|string|null>, rates: array<string, float>}|null>
+     */
+    protected function fetchProfileChunksParallel(
+        string $dguid,
+        array $chunks,
+        float $remainingBudget,
+        string $profileBaseUrl,
+        string $level,
+        bool $withRates = false
+    ): array {
+        $chunks = array_values(array_filter($chunks, static fn ($chunk) => is_array($chunk) && $chunk !== []));
+        if ($chunks === []) {
+            return [];
+        }
+
+        if (! function_exists('curl_multi_init') || ! function_exists('curl_init')) {
+            $out = [];
+            foreach ($chunks as $chunk) {
+                $out[] = $this->fetchProfileChunk($dguid, $chunk, $remainingBudget, $profileBaseUrl, $level, $withRates);
+            }
+
+            return $out;
+        }
+
+        $base = rtrim($profileBaseUrl, '/');
+        $statKey = $withRates ? '1+2' : '1';
+        $configured = (int) config('census.statcan.timeout', 45);
+        $timeout = $level === 'da'
+            ? 8
+            : (app()->environment('local')
+                ? max(14, min(26, $configured > 0 ? $configured : 26))
+                : max(14, min(28, $configured > 0 ? $configured : 28)));
+        $timeout = max($level === 'da' ? 4 : 3, min($timeout, (int) floor($remainingBudget)));
+        $timeout = max(3, min($timeout, (int) floor($this->secondsUntilDeadline((float) $timeout))));
+        $connectTimeout = app()->environment('local') ? 4 : 8;
+        $verify = app()->environment('local')
+            ? false
+            : (bool) config('census.statcan.geo_ssl_verify', true);
+
+        $multi = curl_multi_init();
+        $handles = [];
+        foreach ($chunks as $index => $chunk) {
+            $charKey = implode('+', array_map('strval', $chunk));
+            $full = $base . '/A5.' . $dguid . '.1.' . $charKey . '.' . $statKey . '?detail=dataonly&format=jsondata';
+            $ch = curl_init($full);
+            $opts = [
+                CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_TIMEOUT => $timeout,
+                CURLOPT_CONNECTTIMEOUT => $connectTimeout,
+                CURLOPT_FOLLOWLOCATION => true,
+                CURLOPT_HTTPHEADER => [
+                    'Accept: application/json',
+                    'Accept-Encoding: gzip, deflate',
+                    'User-Agent: SerikRealtyCensus/1.0 (+https://serik.ca)',
+                ],
+                CURLOPT_ENCODING => '',
+                CURLOPT_SSL_VERIFYPEER => $verify,
+                CURLOPT_SSL_VERIFYHOST => $verify ? 2 : 0,
+            ];
+            if (defined('CURL_IPRESOLVE_V4')) {
+                $opts[CURLOPT_IPRESOLVE] = CURL_IPRESOLVE_V4;
+            }
+            curl_setopt_array($ch, $opts);
+            curl_multi_add_handle($multi, $ch);
+            $handles[$index] = $ch;
+        }
+
+        $running = null;
+        do {
+            $status = curl_multi_exec($multi, $running);
+            if ($running) {
+                curl_multi_select($multi, 1.0);
+            }
+        } while ($running && $status === CURLM_OK);
+
+        $results = [];
+        foreach ($handles as $index => $ch) {
+            $raw = curl_multi_getcontent($ch);
+            $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+            $parsed = null;
+            if (is_string($raw) && $raw !== '' && $code >= 200 && $code < 300) {
+                $json = json_decode($raw, true);
+                if (is_array($json)) {
+                    $parsed = $this->extractCharacteristicValues($json);
+                }
+            }
+            $results[$index] = $parsed;
+            curl_multi_remove_handle($multi, $ch);
+            curl_close($ch);
+        }
+        curl_multi_close($multi);
+
+        ksort($results);
+
+        return array_values($results);
     }
 
     /**
