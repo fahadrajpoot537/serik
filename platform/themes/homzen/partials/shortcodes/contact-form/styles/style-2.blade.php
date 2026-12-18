@@ -92,6 +92,13 @@
     max-width: none;
     box-sizing: border-box;
 }
+#thirdMain.serik-eval-layout .col-lg-8,
+#thirdMain.serik-eval-layout .section-box,
+#thirdMain.serik-eval-layout #prop-name,
+#thirdMain.serik-eval-layout #estimate-result {
+    min-width: 0;
+    max-width: 100%;
+}
 
 .section-box{
     background:#fff;
@@ -392,6 +399,9 @@
     margin-top: 0.35rem;
     border-top: 1px solid #e2e8f0;
     padding-top: 0.9rem;
+    max-width: 100%;
+    min-width: 0;
+    container-type: inline-size;
 }
 .estimate-history h4 {
     margin: 0 0 0.35rem;
@@ -403,17 +413,31 @@
     font-size: 12.5px;
     color: #64748b;
 }
-.estimate-history__table {
+.estimate-history__scroll {
     width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+}
+.estimate-history__table {
+    width: max-content;
+    min-width: 100%;
     border-collapse: collapse;
     font-size: 12.5px;
 }
 .estimate-history__table th,
 .estimate-history__table td {
-    padding: 0.5rem 0.4rem;
+    padding: 0.5rem 0.55rem;
     border-bottom: 1px solid #e2e8f0;
     text-align: left;
     vertical-align: top;
+    white-space: nowrap;
+}
+.estimate-history__table .eh-address {
+    white-space: normal;
+    min-width: 11rem;
+    max-width: 16rem;
 }
 .estimate-history__table th {
     color: #64748b;
@@ -450,8 +474,53 @@
     color: #0f172a;
     font-size: 14px;
 }
-@media (min-width: 768px) {
+@container (min-width: 860px) {
     .estimate-sold-summary { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+}
+@container (max-width: 640px) {
+    .estimate-history__scroll {
+        overflow-x: visible;
+    }
+    .estimate-history__table {
+        width: 100%;
+        min-width: 0;
+    }
+    .estimate-history__table thead {
+        display: none;
+    }
+    .estimate-history__table,
+    .estimate-history__table tbody,
+    .estimate-history__table tr,
+    .estimate-history__table td {
+        display: block;
+        width: auto;
+        white-space: normal;
+    }
+    .estimate-history__table tr {
+        margin: 0 0 0.65rem;
+        padding: 0.35rem 0.7rem;
+        border: 1px solid #e2e8f0;
+        border-radius: 8px;
+    }
+    .estimate-history__table td {
+        display: flex;
+        justify-content: space-between;
+        gap: 0.75rem;
+        min-width: 0;
+        max-width: none;
+        padding: 0.28rem 0;
+        border-bottom: 0;
+    }
+    .estimate-history__table td::before {
+        content: attr(data-label);
+        flex: 0 0 42%;
+        color: #64748b;
+        font-weight: 600;
+    }
+    .estimate-history__table .eh-address {
+        min-width: 0;
+        max-width: none;
+    }
 }
 .estimate-history__empty {
     font-size: 13px;
@@ -625,7 +694,6 @@
     .estimate-scale__marks { gap: 0.25rem; }
     .estimate-scale__value { font-size: 12px; }
     .estimate-scale__mark.is-mid .estimate-scale__value { font-size: 14px; }
-    .estimate-history__table { display: block; overflow-x: auto; }
 }
 
 
@@ -1721,17 +1789,17 @@ function serikInitHomeEvalAddressSuggest() {
             return `<div class="estimate-history"><h4>Recently Sold Comparable Properties</h4><p class="estimate-history__empty">No similar sold homes were found close enough to price this property.</p></div>`;
         }
         const body = rows.map((row) => `<tr>
-            <td>${cell(row.address)}</td>
-            <td class="eh-price">${row.sold_price != null ? money(row.sold_price) : '—'}</td>
-            <td>${cell(row.sold_date)}</td>
-            <td>${cell(row.beds)}</td>
-            <td>${cell(row.beds_partial)}</td>
-            <td>${cell(row.baths)}</td>
-            <td>${cell(row.garage)}</td>
-            <td>${row.sqft ? escapeHtml(row.sqft) : '—'}</td>
-            <td>${cell(row.type)}</td>
-            <td>${cell(row.lot_width)}</td>
-            <td>${cell(row.lot_depth)}</td>
+            <td class="eh-address" data-label="Address">${cell(row.address)}</td>
+            <td class="eh-price" data-label="Sold price">${row.sold_price != null ? money(row.sold_price) : '—'}</td>
+            <td data-label="Sold date">${cell(row.sold_date)}</td>
+            <td data-label="Bed">${cell(row.beds)}</td>
+            <td data-label="Partial">${cell(row.beds_partial)}</td>
+            <td data-label="Bath">${cell(row.baths)}</td>
+            <td data-label="Garage">${cell(row.garage)}</td>
+            <td data-label="Sqft">${row.sqft ? escapeHtml(row.sqft) : '—'}</td>
+            <td data-label="Type">${cell(row.type)}</td>
+            <td data-label="Lot width">${cell(row.lot_width)}</td>
+            <td data-label="Lot depth">${cell(row.lot_depth)}</td>
         </tr>`).join('');
         return `<div class="estimate-history">
             <h4>Recently Sold Comparable Properties</h4>
@@ -1743,12 +1811,14 @@ function serikInitHomeEvalAddressSuggest() {
                 <div><span>Comparable sales</span><strong>${rows.length}</strong></div>
                 <div><span>Estimated market value</span><strong>${payload && payload.estimate ? money(payload.estimate) : '—'}</strong></div>
             </div>
+            <div class="estimate-history__scroll">
             <table class="estimate-history__table">
                 <thead><tr>
                     <th>Address</th><th>Sold price</th><th>Sold date</th><th>Bed</th><th>Partial</th><th>Bath</th><th>Garage</th><th>Sqft</th><th>Type</th><th>Lot width</th><th>Lot depth</th>
                 </tr></thead>
                 <tbody>${body}</tbody>
             </table>
+            </div>
         </div>`;
     }
 
@@ -1767,20 +1837,22 @@ function serikInitHomeEvalAddressSuggest() {
             const listingId = h.listing_id || h.mls || '—';
             const priceLabel = h.price != null ? money(h.price) : '—';
             return `<tr>
-                <td>${escapeHtml(start)}</td>
-                <td>${escapeHtml(end)}</td>
-                <td class="eh-price">${priceLabel}</td>
-                <td class="eh-event">${escapeHtml(event)}</td>
-                <td>${escapeHtml(listingId)}</td>
+                <td data-label="Date Start">${escapeHtml(start)}</td>
+                <td data-label="Date End">${escapeHtml(end)}</td>
+                <td class="eh-price" data-label="Price">${priceLabel}</td>
+                <td class="eh-event" data-label="Event">${escapeHtml(event)}</td>
+                <td data-label="Listing ID">${escapeHtml(listingId)}</td>
             </tr>`;
         }).join('');
         return `<div class="estimate-history">
             <h4>Listing History</h4>
             ${sub}
+            <div class="estimate-history__scroll">
             <table class="estimate-history__table">
                 <thead><tr><th>Date Start</th><th>Date End</th><th>Price</th><th>Event</th><th>Listing ID</th></tr></thead>
                 <tbody>${body}</tbody>
             </table>
+            </div>
         </div>`;
     }
 
