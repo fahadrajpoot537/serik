@@ -25,16 +25,13 @@ class HomepageFeaturedPropertiesAction
     }
 
     /**
-     * Sold sales stay out of "Properties for Sale". Leased homes stay in.
-     * Delisted rows stay out of both available sale and lease results.
+     * "Properties for Sale" is active inventory only.
+     * Sold and leased rows belong in Sold History, even when TransactionType is still For Lease.
      */
     private const SALE_SECTION_EXCLUDED = [
         'Sold', 'Sold Conditional', 'Sold Conditional Escape',
-        'Expired', 'Terminated', 'Suspended', 'Cancelled', 'Canceled', 'Withdrawn',
-    ];
-
-    private const LEASED_STATUSES = [
         'Leased', 'Leased Conditional',
+        'Expired', 'Terminated', 'Suspended', 'Cancelled', 'Canceled', 'Withdrawn',
     ];
 
     private const SOLD_STATUSES = [
@@ -90,7 +87,7 @@ class HomepageFeaturedPropertiesAction
         $cityKey = $visitorCity ? strtolower((string) $visitorCity) : 'ontario';
         $geoKey = round($lat, 2) . ':' . round($lng, 2);
         $version = HomepageFeaturedCache::version();
-        $cacheKey = "homepage_featured_props_v8:{$version}:{$cityKey}:{$geoKey}:{$limit}";
+        $cacheKey = "homepage_featured_props_v9:{$version}:{$cityKey}:{$geoKey}:{$limit}";
 
         try {
             return \App\Support\SerikCache::remember($cacheKey, self::cacheTtl(), function () use ($limit, $visitorCity, $lat, $lng, $location) {
@@ -176,17 +173,12 @@ class HomepageFeaturedPropertiesAction
                     ->orWhere('ClosePrice', '>', 0);
             });
         } else {
-            $q->where(function ($w) {
-                $w->whereIn('MlsStatus', self::LEASED_STATUSES)
-                    ->orWhere(function ($active) {
-                        $active->whereNotIn('MlsStatus', self::SALE_SECTION_EXCLUDED)
-                            ->where(function ($tx) {
-                                $tx->whereIn('TransactionType', ['For Sale', 'For Lease'])
-                                    ->orWhereNull('TransactionType')
-                                    ->orWhere('TransactionType', '');
-                            });
-                    });
-            });
+            $q->whereNotIn('MlsStatus', self::SALE_SECTION_EXCLUDED)
+                ->where(function ($tx) {
+                    $tx->whereIn('TransactionType', ['For Sale', 'For Lease'])
+                        ->orWhereNull('TransactionType')
+                        ->orWhere('TransactionType', '');
+                });
         }
 
         if ($visitorCity && strcasecmp($visitorCity, 'ontario') !== 0 && strcasecmp($visitorCity, 'on') !== 0) {
@@ -305,8 +297,8 @@ class HomepageFeaturedPropertiesAction
     }
 
     /**
-     * Database MlsStatus wins over the search index. A sold sale can still be
-     * indexed as For Sale until the next sync.
+     * Database MlsStatus wins over the search index. A leased home can still be
+     * indexed as For Lease until the next sync.
      */
     private function onlyForSaleOrLeased(Collection $properties, int $limit): Collection
     {
@@ -315,10 +307,6 @@ class HomepageFeaturedPropertiesAction
                 $status = trim((string) $property->MlsStatus);
                 if (in_array($status, self::SALE_SECTION_EXCLUDED, true)) {
                     return false;
-                }
-
-                if (in_array($status, self::LEASED_STATUSES, true)) {
-                    return true;
                 }
 
                 $transaction = trim((string) ($property->TransactionType ?? ''));

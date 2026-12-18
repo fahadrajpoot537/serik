@@ -15,8 +15,10 @@ class HomepageLocationAndMapFilterTest extends TestCase
         $this->assertStringContainsString("\$base['transactions'] = ['For Sale', 'For Lease']", $action);
         $this->assertStringContainsString("\$base['status'] = 'Sold'", $action);
         $this->assertStringContainsString("'sort' => \$geoSort", $action);
+        $this->assertStringContainsString("'Leased', 'Leased Conditional'", $action);
         $this->assertStringContainsString('SALE_SECTION_EXCLUDED', $action);
         $this->assertStringContainsString('onlyForSaleOrLeased', $action);
+        $this->assertStringNotContainsString("whereIn('MlsStatus', self::LEASED_STATUSES)", $action);
         $this->assertStringContainsString('ontarioFallback()', $action);
     }
 

@@ -12,7 +12,7 @@
         ? __('Featured Properties in :city', ['city' => $visitorCity])
         : __('Properties for Sale');
     $saleSubheading = $visitorCity
-        ? __('Latest for-sale and leased homes near you in :city', ['city' => $visitorCity])
+        ? __('Latest homes for sale and lease near you in :city', ['city' => $visitorCity])
         : __('Ontario homes for sale and lease');
     $locationLabel = $locationLabel ?? ($visitorCity ?: null);
     $locationSource = $locationSource ?? ($visitorCity ? 'session' : 'fallback');
