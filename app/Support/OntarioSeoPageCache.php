@@ -11,7 +11,7 @@ final class OntarioSeoPageCache
 
     public const STALE_TTL = 86400;
 
-    public const VERSION = 'v24';
+    public const VERSION = 'v26';
 
     /**
      * @return array<int, string>

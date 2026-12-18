@@ -175,7 +175,7 @@
 @if (! request()->boolean('iframe'))
         <script>
         (function () {
-            // Map/listing property modal loads pages with ?iframe=1 — never boot a second Tawk.
+            // Map/listing property modal loads pages with ?iframe=1 — skip third-party widgets.
             try {
                 if (window.self !== window.top) {
                     return;
@@ -203,55 +203,8 @@
                 })(window, document, 'clarity', 'script', 'xu00ale4yi');
             }
 
-            function loadTawk() {
-                if (window.__serikTawkLoaded) {
-                    return;
-                }
-                window.__serikTawkLoaded = true;
-
-                window.Tawk_API = window.Tawk_API || {};
-                window.Tawk_LoadStart = new Date();
-                var Tawk_API = window.Tawk_API;
-                Tawk_API.customStyle = {
-                    visibility: {
-                        desktop: { position: 'br', xOffset: '20px', yOffset: '20px' },
-                        mobile: { position: 'br', xOffset: '12px', yOffset: '80px' }
-                    }
-                };
-
-                function serikTawkBottom80() {
-                    if (window.innerWidth > 991) {
-                        return;
-                    }
-                    try {
-                        document.querySelectorAll('iframe').forEach(function (frame) {
-                            var title = String(frame.getAttribute('title') || '').toLowerCase();
-                            if (title.indexOf('chat') === -1) {
-                                return;
-                            }
-                            frame.style.setProperty('bottom', '80px', 'important');
-                            frame.style.setProperty('right', '12px', 'important');
-                            frame.style.setProperty('left', 'auto', 'important');
-                        });
-                    } catch (e) {}
-                }
-
-                Tawk_API.onLoad = function () {
-                    serikTawkBottom80();
-                    setTimeout(serikTawkBottom80, 500);
-                };
-
-                var s1 = document.createElement('script');
-                s1.async = true;
-                s1.src = 'https://embed.tawk.to/6a6d0ff4f9ea531d4e9995a8/1jut0cl8v';
-                s1.charset = 'UTF-8';
-                // No crossorigin attr — '*' is invalid and triggers console CORS noise.
-                document.body.appendChild(s1);
-            }
-
             function loadThirdParty() {
                 loadClarity();
-                loadTawk();
             }
 
             ['scroll', 'pointerdown', 'keydown', 'touchstart'].forEach(function (eventName) {
@@ -268,24 +221,6 @@
             }
         })();
         </script>
-        <style>
-            /* Keep Tawk.to bubble on the right (desktop unchanged) */
-            iframe[title="chat widget"],
-            iframe[title="Chat widget"] {
-                right: 20px !important;
-                left: auto !important;
-            }
-            /* Mobile / map breakpoint: lift chat 80px above bottom bar */
-            @media (max-width: 991px) {
-                iframe[title="chat widget"],
-                iframe[title="Chat widget"] {
-                    bottom: 80px !important;
-                    right: 12px !important;
-                    left: auto !important;
-                }
-            }
-        </style>
-        <!--End of Tawk.to Script-->
 @endif
 {{-- Homepage Google Ads loads via deferred-analytics (after interaction / idle) to cut TBT --}}
 @if (! empty($isSerikHomepage))
@@ -376,69 +311,6 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
 
         @if(!request()->boolean('iframe'))
             @include(Theme::getThemeNamespace('partials.visitor-city-detect'))
-        @endif
-        {{-- LeadConnector chat temporarily disabled (Tawk.to is active) --}}
-        @if(false)
-   @if(!request()->has('iframe'))
-   <div id="chat-widget-mobile"></div>
- @endif
-
- <script>
-(function () {
-    if (window.__serikChatLoaderBound) {
-        return;
-    }
-    window.__serikChatLoaderBound = true;
-
-    function moveWidget() {
-        if (!window.matchMedia('(max-width: 768px)').matches) {
-            return;
-        }
-
-        const host = [...document.querySelectorAll('*')].find((el) => el.shadowRoot);
-        if (!host) {
-            return;
-        }
-
-        const btn = host.shadowRoot.querySelector('#lc_text-widget--btn');
-        if (!btn) {
-            return;
-        }
-
-        btn.style.bottom = '80px';
-        btn.style.position = 'fixed';
-    }
-
-    function loadChatWidget() {
-        if (window.__serikChatLoaded) {
-            return;
-        }
-        window.__serikChatLoaded = true;
-
-        const mount = document.getElementById('chat-widget-mobile');
-        if (!mount) {
-            return;
-        }
-
-        const script = document.createElement('script');
-        script.src = 'https://widgets.leadconnectorhq.com/loader.js';
-        script.setAttribute('data-resources-url', 'https://widgets.leadconnectorhq.com/chat-widget/loader.js');
-        script.setAttribute('data-widget-id', '69b43d7e4d840e870b2cf29f');
-        script.onload = function () {
-            const observer = new MutationObserver(moveWidget);
-            observer.observe(document.body, { childList: true, subtree: true });
-            moveWidget();
-            setTimeout(() => observer.disconnect(), 15000);
-        };
-        mount.appendChild(script);
-    }
-
-    ['scroll', 'pointerdown', 'keydown', 'touchstart'].forEach((eventName) => {
-        window.addEventListener(eventName, loadChatWidget, { once: true, passive: true });
-    });
-    window.setTimeout(loadChatWidget, {{ $isSerikHomepage ? '12000' : '6000' }});
-})();
- </script>
         @endif
  @if(! $isSerikHomepage && !request()->boolean('iframe') && ! app()->environment('local'))
  <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>

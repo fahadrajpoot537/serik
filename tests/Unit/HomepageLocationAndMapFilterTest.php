@@ -12,10 +12,11 @@ class HomepageLocationAndMapFilterTest extends TestCase
 
         $this->assertStringContainsString('geo_radius_km', $action);
         $this->assertStringContainsString('_geoPoint', $action);
-        $this->assertStringContainsString("\$base['transaction'] = 'For Sale'", $action);
+        $this->assertStringContainsString("\$base['transactions'] = ['For Sale', 'For Lease']", $action);
         $this->assertStringContainsString("\$base['status'] = 'Sold'", $action);
         $this->assertStringContainsString("'sort' => \$geoSort", $action);
-        $this->assertStringContainsString('INACTIVE_STATUSES', $action);
+        $this->assertStringContainsString('SALE_SECTION_EXCLUDED', $action);
+        $this->assertStringContainsString('onlyForSaleOrLeased', $action);
         $this->assertStringContainsString('ontarioFallback()', $action);
     }
 

@@ -24,9 +24,17 @@ class HomepageFeaturedPropertiesAction
         return max(60, (int) config('serik.cache.featured_ttl', self::CACHE_SECONDS));
     }
 
-    private const INACTIVE_STATUSES = [
-        'Sold', 'Leased', 'Sold Conditional', 'Sold Conditional Escape', 'Leased Conditional',
+    /**
+     * Sold sales stay out of "Properties for Sale". Leased homes stay in.
+     * Delisted rows stay out of both available sale and lease results.
+     */
+    private const SALE_SECTION_EXCLUDED = [
+        'Sold', 'Sold Conditional', 'Sold Conditional Escape',
         'Expired', 'Terminated', 'Suspended', 'Cancelled', 'Canceled', 'Withdrawn',
+    ];
+
+    private const LEASED_STATUSES = [
+        'Leased', 'Leased Conditional',
     ];
 
     private const SOLD_STATUSES = [
@@ -82,14 +90,17 @@ class HomepageFeaturedPropertiesAction
         $cityKey = $visitorCity ? strtolower((string) $visitorCity) : 'ontario';
         $geoKey = round($lat, 2) . ':' . round($lng, 2);
         $version = HomepageFeaturedCache::version();
-        $cacheKey = "homepage_featured_props_v7:{$version}:{$cityKey}:{$geoKey}:{$limit}";
+        $cacheKey = "homepage_featured_props_v8:{$version}:{$cityKey}:{$geoKey}:{$limit}";
 
         try {
             return \App\Support\SerikCache::remember($cacheKey, self::cacheTtl(), function () use ($limit, $visitorCity, $lat, $lng, $location) {
                 $idPayload = $this->resolveIds($limit, $visitorCity, $lat, $lng);
 
                 return [
-                    'propertiesForSale' => $this->hydrate($idPayload['sale'] ?? [], $limit),
+                    'propertiesForSale' => $this->onlyForSaleOrLeased(
+                        $this->hydrate($idPayload['sale'] ?? [], $limit * 4),
+                        $limit
+                    ),
                     'propertiesSold' => $this->hydrate($idPayload['sold'] ?? [], $limit),
                     'visitorCity' => $visitorCity,
                     'locationLabel' => $location->publicLabel(),
@@ -117,7 +128,7 @@ class HomepageFeaturedPropertiesAction
         try {
             $search = app(PropertySearchService::class);
             if ($search->isAvailable()) {
-                $saleIds = $this->searchNear($search, false, $limit, $visitorCity, $lat, $lng);
+                $saleIds = $this->searchNear($search, false, $limit * 4, $visitorCity, $lat, $lng);
                 $soldIds = $this->searchNear($search, true, $limit, $visitorCity, $lat, $lng);
 
                 if ($saleIds !== null || $soldIds !== null) {
@@ -133,7 +144,7 @@ class HomepageFeaturedPropertiesAction
         }
 
         return [
-            'sale' => $this->mysqlIds(false, $limit, $visitorCity),
+            'sale' => $this->mysqlIds(false, $limit * 4, $visitorCity),
             'sold' => $this->mysqlIds(true, $limit, $visitorCity),
             'source' => 'mysql',
         ];
@@ -165,10 +176,17 @@ class HomepageFeaturedPropertiesAction
                     ->orWhere('ClosePrice', '>', 0);
             });
         } else {
-            $q->whereNotIn('MlsStatus', self::INACTIVE_STATUSES)
-                ->where(function ($w) {
-                    $w->whereNull('ClosePrice')->orWhere('ClosePrice', '<=', 0);
-                });
+            $q->where(function ($w) {
+                $w->whereIn('MlsStatus', self::LEASED_STATUSES)
+                    ->orWhere(function ($active) {
+                        $active->whereNotIn('MlsStatus', self::SALE_SECTION_EXCLUDED)
+                            ->where(function ($tx) {
+                                $tx->whereIn('TransactionType', ['For Sale', 'For Lease'])
+                                    ->orWhereNull('TransactionType')
+                                    ->orWhere('TransactionType', '');
+                            });
+                    });
+            });
         }
 
         if ($visitorCity && strcasecmp($visitorCity, 'ontario') !== 0 && strcasecmp($visitorCity, 'on') !== 0) {
@@ -207,8 +225,8 @@ class HomepageFeaturedPropertiesAction
             $base['status'] = 'Sold';
             $base['sort'] = ['close_ts:desc', 'listing_contract_ts:desc'];
         } else {
-            $base['exclude_statuses'] = self::INACTIVE_STATUSES;
-            $base['transaction'] = 'For Sale';
+            $base['exclude_statuses'] = self::SALE_SECTION_EXCLUDED;
+            $base['transactions'] = ['For Sale', 'For Lease'];
             $base['sort'] = ['listing_contract_ts:desc'];
         }
 
@@ -283,6 +301,31 @@ class HomepageFeaturedPropertiesAction
             ->with($relations)
             ->get()
             ->sortBy(static fn (Property $p) => $order[$p->id] ?? 9999)
+            ->values();
+    }
+
+    /**
+     * Database MlsStatus wins over the search index. A sold sale can still be
+     * indexed as For Sale until the next sync.
+     */
+    private function onlyForSaleOrLeased(Collection $properties, int $limit): Collection
+    {
+        return $properties
+            ->filter(function (Property $property): bool {
+                $status = trim((string) $property->MlsStatus);
+                if (in_array($status, self::SALE_SECTION_EXCLUDED, true)) {
+                    return false;
+                }
+
+                if (in_array($status, self::LEASED_STATUSES, true)) {
+                    return true;
+                }
+
+                $transaction = trim((string) ($property->TransactionType ?? ''));
+
+                return $transaction === '' || in_array($transaction, ['For Sale', 'For Lease'], true);
+            })
+            ->take($limit)
             ->values();
     }
 

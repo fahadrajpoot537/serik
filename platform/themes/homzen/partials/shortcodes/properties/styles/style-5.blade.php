@@ -12,8 +12,8 @@
         ? __('Featured Properties in :city', ['city' => $visitorCity])
         : __('Properties for Sale');
     $saleSubheading = $visitorCity
-        ? __('Latest listings near you in :city', ['city' => $visitorCity])
-        : __('Ontario Residential properties currently available for sale');
+        ? __('Latest for-sale and leased homes near you in :city', ['city' => $visitorCity])
+        : __('Ontario homes for sale and lease');
     $locationLabel = $locationLabel ?? ($visitorCity ?: null);
     $locationSource = $locationSource ?? ($visitorCity ? 'session' : 'fallback');
     $featuredHydrate = ! empty($featuredHydrate);
