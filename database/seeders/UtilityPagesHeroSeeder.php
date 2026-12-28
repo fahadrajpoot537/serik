@@ -25,7 +25,9 @@ class UtilityPagesHeroSeeder extends Seeder
         $homepageId = (int) theme_option('homepage_id');
 
         foreach (PageHeroImage::pathMap() as $slug => $filename) {
-            $source = public_path('pictures/' . $filename);
+            $source = str_contains($filename, '/')
+                ? public_path($filename)
+                : public_path('pictures/' . $filename);
             if (! File::exists($source)) {
                 $this->command?->warn('Missing picture: ' . $filename);
 

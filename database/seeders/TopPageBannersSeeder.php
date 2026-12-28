@@ -12,7 +12,7 @@ use Illuminate\Support\Facades\File;
 use Illuminate\Support\Str;
 
 /**
- * Page-top banners from public/Top Banners, matched by file name.
+ * Page-top banners from public/Website Banners (TOp), matched by file name.
  * Copies the previous banner files aside before replacing them.
  *
  * php artisan db:seed --class="Database\\Seeders\\TopPageBannersSeeder" --force
@@ -26,7 +26,7 @@ class TopPageBannersSeeder extends Seeder
         'Blogs.webp' => ['blog', 'blogs'],
         'Cashback Calculator.webp' => ['cash-back-calculator'],
         'Contact Us.webp' => ['contact-us'],
-        'Cookies & Policies.webp' => ['privacy-policy', 'cookie-policy'],
+        'Cookies & Policies.webp' => ['privacy-policy', 'cookie-policy', 'about-us'],
         'FAQs.webp' => ['faqs'],
         'Home Evalutation.webp' => ['free-home-evaluation', 'evaluation'],
         'Mortgage Calculator.webp' => ['mortgage-calculator'],
@@ -41,7 +41,7 @@ class TopPageBannersSeeder extends Seeder
         $manifest = [];
 
         foreach (self::BANNERS as $filename => $slugs) {
-            $source = public_path('Top Banners/' . $filename);
+            $source = public_path('Website Banners (TOp)/' . $filename);
             if (! File::exists($source)) {
                 $this->command?->warn('Missing banner: ' . $filename);
 

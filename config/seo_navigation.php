@@ -90,12 +90,14 @@ return [
     /**
      * Cities whose MLS addresses put a neighborhood in the city slot, e.g.
      * "475 Laurier Ave, Ottawa Centre, ON K1R…" instead of "…, Ottawa, ON…".
+     * London MLS rows use London East / London North / London South the same way.
      * Exact `%, City, ON%` / Meili city=City matching returns 0 for these.
      *
      * @var list<string>
      */
     'fragment_location_cities' => [
         'ottawa',
+        'london',
     ],
 
     /**

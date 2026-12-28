@@ -9,7 +9,7 @@ use Illuminate\Http\Request;
  */
 final class PageHeroImage
 {
-    private const TOP_BANNERS = 'Top Banners';
+    private const TOP_BANNERS = 'Website Banners (TOp)';
 
     /**
      * Request path => relative path under public/pictures.
@@ -25,6 +25,7 @@ final class PageHeroImage
         'mortgage-calculator' => self::TOP_BANNERS . '/Mortgage Calculator.webp',
         'privacy-policy' => self::TOP_BANNERS . '/Cookies & Policies.webp',
         'cookie-policy' => self::TOP_BANNERS . '/Cookies & Policies.webp',
+        'about-us' => self::TOP_BANNERS . '/Cookies & Policies.webp',
         'term-and-conditions' => 'Cost of Selling a House in Canada.webp',
         'terms-conditions' => 'Cost of Selling a House in Canada.webp',
         'faqs' => self::TOP_BANNERS . '/FAQs.webp',
@@ -65,7 +66,7 @@ final class PageHeroImage
     private static function assetUrl(string $relative): ?string
     {
         $relative = str_replace('\\', '/', ltrim($relative, '/'));
-        $publicRelative = str_starts_with($relative, 'Top Banners/')
+        $publicRelative = str_starts_with($relative, self::TOP_BANNERS . '/')
             ? $relative
             : 'pictures/' . $relative;
         $absolute = public_path($publicRelative);

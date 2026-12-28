@@ -170,6 +170,9 @@
                 @php
                     $ctaLabel = $service['button_label'] ?? __('Learn More');
                     $ctaUrl = $service['button_url'] ?? '';
+                    if (is_string($ctaUrl) && preg_match('#(?:^|/)agents/akash/?$#i', $ctaUrl)) {
+                        $ctaUrl = url('/agents/micki-luther');
+                    }
                     $cardTitle = trim(strip_tags((string) ($service['title'] ?? '')));
                     $serviceKey = $service['service_key'] ?? null;
                     $cardLabel = trim($ctaLabel . ($cardTitle !== '' ? ': ' . $cardTitle : ''));

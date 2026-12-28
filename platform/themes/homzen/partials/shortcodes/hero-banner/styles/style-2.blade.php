@@ -13,11 +13,14 @@
             break;
         }
     }
-    $heroMediaUrl = $firstSlider
+    $publicHeroSlides = \App\Support\SerikHomepage::isHomepageRequest()
+        ? \App\Support\SerikHomepageHeroBanners::urls()
+        : [];
+    $heroMediaUrl = $publicHeroSlides[0] ?? ($firstSlider
         ? SerikMediaUrl::cmsImageUrl($firstSlider, 'large')
-        : ($shortcode->background_image ? SerikMediaUrl::cmsImageUrl($shortcode->background_image, 'large') : null);
+        : ($shortcode->background_image ? SerikMediaUrl::cmsImageUrl($shortcode->background_image, 'large') : null));
     $heroSrcset = '';
-    if (is_string($heroMediaUrl) && $heroMediaUrl !== '') {
+    if ($publicHeroSlides === [] && is_string($heroMediaUrl) && $heroMediaUrl !== '') {
         // Homepage: preload the same resized WebP the <img> will use (never alter original file).
         if (\App\Support\SerikHomepage::isHomepageRequest()) {
             // Displayed ~574px wide — default + preload at 574 (not 720) for Desktop PSI.
@@ -174,6 +177,25 @@
                     <div class="swiper slider-sw-home2 serik-split-hero__swiper">
                         <div class="swiper-wrapper">
                             @php $heroSlideIndex = 0; @endphp
+                            @if ($publicHeroSlides !== [])
+                                @foreach ($publicHeroSlides as $publicHeroSlide)
+                                    @php $heroSlideIndex++; @endphp
+                                    <div class="swiper-slide">
+                                        <div class="slider-home2 serik-split-hero__slide">
+                                            <img
+                                                src="{{ $publicHeroSlide }}"
+                                                alt="{{ $heroAltContext }}"
+                                                width="1200"
+                                                height="900"
+                                                class="serik-split-hero__banner-img"
+                                                data-bb-lazy="false"
+                                                decoding="async"
+                                                @if ($heroSlideIndex === 1) fetchpriority="high" loading="eager" @else loading="lazy" @endif
+                                            >
+                                        </div>
+                                    </div>
+                                @endforeach
+                            @else
                             @foreach (range(1, 4) as $i)
                                 @continue(! $shortcode->{"slider_image_$i"})
                                 @php
@@ -214,6 +236,7 @@
                                     </div>
                                 </div>
                             @endforeach
+                            @endif
                         </div>
                     </div>
                 </div>

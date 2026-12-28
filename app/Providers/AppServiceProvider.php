@@ -393,13 +393,15 @@ class AppServiceProvider extends ServiceProvider
         }, 999);
 
         if (defined('PAGE_FILTER_FRONT_PAGE_CONTENT')) {
-            add_filter(PAGE_FILTER_FRONT_PAGE_CONTENT, static function (?string $html): ?string {
+            add_filter(PAGE_FILTER_FRONT_PAGE_CONTENT, static function (?string $html, mixed $page = null): ?string {
                 if (! is_string($html) || $html === '') {
                     return $html;
                 }
 
-                return TrustBadgeImageAlt::apply($html);
-            }, 1200);
+                $html = TrustBadgeImageAlt::apply($html);
+
+                return \App\Support\TermsPageContent::apply($html, $page);
+            }, 1200, 2);
         }
 
         if (defined('MENU_FILTER_NODE_URL')) {

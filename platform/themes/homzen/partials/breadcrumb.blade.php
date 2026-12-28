@@ -4,14 +4,14 @@
     $pageBanner = Theme::get('breadcrumbBackgroundImage');
     $pageBanner = is_string($pageBanner) && $pageBanner !== '' ? $pageBanner : null;
 
-    if ($pageBanner) {
+    $mappedBanner = \App\Support\PageHeroImage::urlForRequest();
+    if ($mappedBanner) {
+        $backgroundImage = $mappedBanner;
+    } elseif ($pageBanner) {
         $backgroundImage = RvMedia::getImageUrl($pageBanner);
     } else {
-        $backgroundImage = \App\Support\PageHeroImage::urlForRequest();
-        if (! $backgroundImage) {
-            $themeBanner = theme_option('breadcrumb_background_image');
-            $backgroundImage = $themeBanner ? RvMedia::getImageUrl($themeBanner) : null;
-        }
+        $themeBanner = theme_option('breadcrumb_background_image');
+        $backgroundImage = $themeBanner ? RvMedia::getImageUrl($themeBanner) : null;
     }
 
     $showBreadcrumb = Theme::get('breadcrumbEnabled', 'yes');
@@ -276,6 +276,18 @@ body#page-faqs #sectionhead {
     }
     #sectionhead.serik-page-banner .serik-page-banner__copy{
         padding: 8px 12px !important;
+        align-items: flex-start;
+        justify-content: center;
+        text-align: left;
+        background: linear-gradient(90deg, rgba(2, 55, 110, 0.78) 0%, rgba(2, 55, 110, 0.52) 46%, rgba(2, 55, 110, 0.08) 78%, rgba(2, 55, 110, 0) 100%) !important;
+        text-shadow: 0 1px 3px rgba(0, 0, 0, 0.55);
+    }
+    #sectionhead.serik-page-banner .page-title,
+    #sectionhead.serik-page-banner .breadcrumb,
+    #sectionhead.serik-page-banner .breadcrumb a,
+    #sectionhead.serik-page-banner .breadcrumb li{
+        text-align: left !important;
+        justify-content: flex-start !important;
     }
     #sectionhead.serik-page-banner .page-title{
         margin: 0 !important;

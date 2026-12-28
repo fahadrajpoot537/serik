@@ -16,6 +16,9 @@ Route::get('/agents/{account}/contact', [AgentContactController::class, 'show'])
     ->whereNumber('account')
     ->name('public.agent-contact');
 
+// Homepage Commercial Consultants card still points at the retired agent slug.
+Route::redirect('/agents/akash', '/agents/micki-luther', 301);
+
 // Canonical Terms page slug is term-and-conditions; keep old URLs working.
 Route::redirect('/terms-of-service', '/term-and-conditions', 301);
 Route::redirect('/terms-conditions', '/term-and-conditions', 301);
