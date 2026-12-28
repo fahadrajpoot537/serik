@@ -328,6 +328,19 @@ body#page-faqs #sectionhead {
         font-size: 10px !important;
     }
 }
+
+#sectionhead.serik-page-banner--about .serik-page-banner__copy{
+    align-items: center !important;
+    text-align: center !important;
+}
+#sectionhead.serik-page-banner--about .page-title,
+#sectionhead.serik-page-banner--about .breadcrumb,
+#sectionhead.serik-page-banner--about .breadcrumb a,
+#sectionhead.serik-page-banner--about .breadcrumb li,
+#sectionhead.serik-page-banner--about p{
+    text-align: center !important;
+    justify-content: center !important;
+}
 </style>
 
 
@@ -337,6 +350,7 @@ body#page-faqs #sectionhead {
         'hero-overlay' => $useHeroStyle && ! $backgroundImage,
         'serik-page-banner' => (bool) $backgroundImage,
         'serik-page-banner--appointment' => $isAppointmentScheduler && (bool) $backgroundImage,
+        'serik-page-banner--about' => $isAboutUs && (bool) $backgroundImage,
         'about-mobile-style' => $isAboutUs && ! $backgroundImage,
         'serik-contact-hero-short' => $isContactUs && ! $backgroundImage,
     ])
@@ -385,7 +399,7 @@ body#page-faqs #sectionhead {
                 </p>
             @endif
 
-            <ul @class(['breadcrumb', 'text-white' => $useHeroStyle, 'mt-3' => $pageH1])>
+            <ul @class(['breadcrumb', 'text-white' => $useHeroStyle, 'mt-3' => $pageH1, 'justify-content-center' => $isAboutUs])>
                 @foreach(Theme::breadcrumb()->getCrumbs() as $crumb)
                     <li>
                         @if($loop->last)
