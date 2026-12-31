@@ -19,6 +19,22 @@ final class TrebImageProxy
 
     public static function coverPublicUrl(string $listingKey): string
     {
+        $listingKey = strtoupper(preg_replace('/[^A-Z0-9]/', '', $listingKey));
+        if ($listingKey === '') {
+            return SerikMediaUrl::placeholder();
+        }
+
+        self::discardUnusablePublicFile($listingKey, 'cover.webp');
+
+        if (self::savedPublicFile($listingKey, 'cover.webp') !== null) {
+            return self::publicUrl($listingKey, 0);
+        }
+
+        $fallbackIndex = self::firstUsableGalleryIndex($listingKey);
+        if ($fallbackIndex !== null) {
+            return self::publicUrl($listingKey, $fallbackIndex);
+        }
+
         return self::publicUrl($listingKey, 0);
     }
 
@@ -30,6 +46,7 @@ final class TrebImageProxy
         }
 
         $filename = $index === 0 ? 'cover.webp' : sprintf('%02d.webp', $index);
+        self::discardUnusablePublicFile($listingKey, $filename);
 
         return CanonicalUrl::normalize(asset('storage/properties/treb/' . $listingKey . '/' . $filename));
     }
@@ -123,6 +140,8 @@ final class TrebImageProxy
             }
         }
 
+        self::discardUnusablePublicFile($listingKey, $filename);
+
         $saved = self::savedPublicFile($listingKey, $filename);
         if ($saved !== null) {
             return response()->file($saved, self::imageHeaders(self::guessContentType($saved, ''), immutable: true));
@@ -132,37 +151,24 @@ final class TrebImageProxy
             abort(404);
         }
 
-        $remoteUrl = self::remoteUrlAtIndex($listingKey, $index, $imageVal);
-        if ($remoteUrl === null || $remoteUrl === '') {
+        $fetched = self::fetchRemoteImage($listingKey, $index, $imageVal);
+        if ($fetched === null && $index === 0) {
+            $fetched = self::fetchFirstAvailableGalleryImage($listingKey, $imageVal);
+        }
+        if ($fetched === null) {
             abort(404);
         }
 
-        $response = Http::timeout(8)
-            ->connectTimeout(4)
-            ->retry(1, 200, throw: false)
-            ->withHeaders(['User-Agent' => 'SerikRealty/1.0'])
-            ->get($remoteUrl);
+        $remoteUrl = $fetched['url'];
+        $body = $fetched['body'];
+        $contentType = $fetched['content_type'];
 
-        if (! $response->successful()) {
-            abort(404);
-        }
-
-        $body = $response->body();
-        if ($body === '') {
-            abort(404);
-        }
-
-        if ($index === 0) {
+        if ($index === 0 && $fetched['index'] === 0) {
             self::maybePersistCoverUrl($listingKey, $remoteUrl);
         }
 
-        if ($targetWidth === null) {
+        if ($targetWidth === null && $fetched['index'] === $index) {
             self::writePublicFile($listingKey, $filename, $body);
-        }
-
-        $contentType = trim((string) ($response->header('Content-Type') ?? ''));
-        if ($contentType === '' || $contentType === 'application/octet-stream') {
-            $contentType = self::guessContentType($remoteUrl, $body);
         }
 
         if ($targetWidth !== null) {
@@ -187,6 +193,107 @@ final class TrebImageProxy
         $size = filesize($path);
 
         return $size !== false && $size > 500 ? $path : null;
+    }
+
+    private static function discardUnusablePublicFile(string $listingKey, string $filename): void
+    {
+        $path = public_path('storage/properties/treb/' . $listingKey . '/' . strtolower($filename));
+        if (! is_file($path)) {
+            return;
+        }
+
+        $size = filesize($path);
+        if ($size !== false && $size > 500) {
+            return;
+        }
+
+        @unlink($path);
+    }
+
+    private static function firstUsableGalleryIndex(string $listingKey): ?int
+    {
+        for ($index = 1; $index <= 40; $index++) {
+            $filename = sprintf('%02d.webp', $index);
+            self::discardUnusablePublicFile($listingKey, $filename);
+            if (self::savedPublicFile($listingKey, $filename) !== null) {
+                return $index;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @return array{url: string, body: string, content_type: string, index: int}|null
+     */
+    private static function fetchRemoteImage(string $listingKey, int $index, ?string $imageVal): ?array
+    {
+        $remoteUrl = self::remoteUrlAtIndex($listingKey, $index, $imageVal);
+        if ($remoteUrl === null || $remoteUrl === '') {
+            return null;
+        }
+
+        $response = Http::timeout(8)
+            ->connectTimeout(4)
+            ->retry(1, 200, throw: false)
+            ->withHeaders(['User-Agent' => 'SerikRealty/1.0'])
+            ->get($remoteUrl);
+
+        if (! $response->successful()) {
+            return null;
+        }
+
+        $body = $response->body();
+        if (strlen($body) < 500) {
+            return null;
+        }
+
+        $contentType = trim((string) ($response->header('Content-Type') ?? ''));
+        if ($contentType === '' || $contentType === 'application/octet-stream') {
+            $contentType = self::guessContentType($remoteUrl, $body);
+        }
+
+        return [
+            'url' => $remoteUrl,
+            'body' => $body,
+            'content_type' => $contentType,
+            'index' => $index,
+        ];
+    }
+
+    /**
+     * @return array{url: string, body: string, content_type: string, index: int}|null
+     */
+    private static function fetchFirstAvailableGalleryImage(string $listingKey, ?string $imageVal): ?array
+    {
+        $urls = self::remoteUrlsForListing($listingKey, $imageVal);
+        foreach (array_keys($urls) as $index) {
+            $index = (int) $index;
+            if ($index === 0) {
+                continue;
+            }
+
+            $filename = sprintf('%02d.webp', $index);
+            $saved = self::savedPublicFile($listingKey, $filename);
+            if ($saved !== null) {
+                $body = (string) file_get_contents($saved);
+                if (strlen($body) > 500) {
+                    return [
+                        'url' => $urls[$index],
+                        'body' => $body,
+                        'content_type' => self::guessContentType($saved, $body),
+                        'index' => $index,
+                    ];
+                }
+            }
+
+            $fetched = self::fetchRemoteImage($listingKey, $index, $imageVal);
+            if ($fetched !== null) {
+                return $fetched;
+            }
+        }
+
+        return null;
     }
 
     private static function writePublicFile(string $listingKey, string $filename, string $body): void

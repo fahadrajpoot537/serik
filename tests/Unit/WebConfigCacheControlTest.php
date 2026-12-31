@@ -69,6 +69,7 @@ class WebConfigCacheControlTest extends TestCase
             'Redirect Public Prefix Path To Clean URL',
             'Laravel Homepage',
             'Imported Rule 1',
+            'TREB images through Laravel',
             'Imported Rule 2',
         ], $rules);
 

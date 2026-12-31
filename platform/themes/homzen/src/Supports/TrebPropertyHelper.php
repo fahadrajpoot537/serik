@@ -1335,6 +1335,91 @@ class TrebPropertyHelper
     }
 
     /**
+     * History identity for condo tokens and freehold labels such as "Unit A bsmt".
+     * Empty means the listing is the whole house / no unit.
+     */
+    public static function historyUnitIdentity(?string $unit): string
+    {
+        $unit = strtolower(trim((string) $unit));
+        if ($unit === '' || self::isStreetSuffixWord($unit)) {
+            return '';
+        }
+
+        $unit = str_replace([',', '/', '-', '_', '#'], ' ', $unit);
+        $unit = preg_replace('/\b(unit|suite|apt|apartment)\b/', ' ', $unit) ?? $unit;
+        $unit = str_replace(['bsmt', 'bsmnt'], 'basement', $unit);
+        $unit = preg_replace('/\s+/', ' ', trim($unit)) ?? $unit;
+        if ($unit === '') {
+            return '';
+        }
+
+        $tokens = array_values(array_filter(explode(' ', $unit), static fn (string $token): bool => $token !== ''));
+        sort($tokens);
+
+        return implode(' ', $tokens);
+    }
+
+    public static function historyUnitsMatch(?string $left, ?string $right): bool
+    {
+        $leftCondo = self::normalizeUnitToken((string) $left);
+        $rightCondo = self::normalizeUnitToken((string) $right);
+        if (self::isUnitToken($leftCondo) && self::isUnitToken($rightCondo)) {
+            return strcasecmp(str_replace('-', '', $leftCondo), str_replace('-', '', $rightCondo)) === 0;
+        }
+
+        $a = self::historyUnitIdentity($left);
+        $b = self::historyUnitIdentity($right);
+
+        if ($a === '' && $b === '') {
+            return true;
+        }
+
+        if ($a === '' || $b === '') {
+            return false;
+        }
+
+        if ($a === $b) {
+            return true;
+        }
+
+        $aTokens = explode(' ', $a);
+        $bTokens = explode(' ', $b);
+        $aBasement = in_array('basement', $aTokens, true);
+        $bBasement = in_array('basement', $bTokens, true);
+        $aRest = implode(' ', array_values(array_filter($aTokens, static fn (string $token): bool => $token !== 'basement')));
+        $bRest = implode(' ', array_values(array_filter($bTokens, static fn (string $token): bool => $token !== 'basement')));
+
+        // "Suite A" and "Unit A bsmt" are the same basement room when TREB omitted bsmt.
+        return $aRest !== '' && $aRest === $bRest && ($aBasement xor $bBasement);
+    }
+
+    /**
+     * @param  array<string, mixed>  $record
+     */
+    public static function historyUnitFromRecord(array $record): string
+    {
+        $unit = trim((string) ($record['UnitNumber'] ?? ''));
+        if (self::historyUnitIdentity($unit) !== '') {
+            return $unit;
+        }
+
+        $source = trim((string) ($record['UnparsedAddress'] ?? $record['name'] ?? $record['address'] ?? ''));
+        if ($source === '') {
+            return '';
+        }
+
+        $line = trim(explode(',', $source)[0]);
+        if (preg_match('/^(.+?)\s+-\s+\d+[A-Za-z]?\s+/', $line, $matches)) {
+            $candidate = trim($matches[1]);
+            if (self::historyUnitIdentity($candidate) !== '') {
+                return $candidate;
+            }
+        }
+
+        return '';
+    }
+
+    /**
      * First scalar from AMP array / JSON-encoded array fields in detail views.
      */
     public static function ampFieldFirst(array $record, string $key): ?string
@@ -2155,10 +2240,8 @@ class TrebPropertyHelper
         $filters = [];
 
         $streetNumber = trim((string) ($record['StreetNumber'] ?? ''));
-        $unitNumber = trim((string) ($record['UnitNumber'] ?? ''));
-        if (! self::isUnitToken($unitNumber)) {
-            $unitNumber = '';
-        }
+        $unitNumber = self::historyUnitFromRecord($record);
+        $pinExactCondoUnit = $unitNumber !== '' && self::isUnitToken($unitNumber);
 
         if ($streetNumber !== '') {
             $filters[] = "StreetNumber eq '" . str_replace("'", "''", $streetNumber) . "'";
@@ -2168,8 +2251,9 @@ class TrebPropertyHelper
             $filters[] = "StreetName eq '" . str_replace("'", "''", (string) $record['StreetName']) . "'";
         }
 
-        // Condo/townhouse: exact unit. Freehold: no unit filter (filter client-side).
-        if ($unitNumber !== '') {
+        // Condo/townhouse: exact unit. Freehold labels like "Unit A bsmt" vary
+        // across TREB rows, so those are filtered client-side after the street query.
+        if ($pinExactCondoUnit) {
             $filters[] = "UnitNumber eq '" . str_replace("'", "''", $unitNumber) . "'";
         }
 
@@ -2184,8 +2268,8 @@ class TrebPropertyHelper
             return [];
         }
 
-        // v2: include ClosePrice so sold/leased history rows can show sale price, not list price.
-        $unitCacheKey = 'treb_unit_records_v2_' . md5(json_encode([
+        // v3: keep freehold unit labels such as "Unit A bsmt" instead of mixing the whole house.
+        $unitCacheKey = 'treb_unit_records_v3_' . md5(json_encode([
             $record['StreetNumber'] ?? null,
             $record['StreetName'] ?? null,
             $record['UnitNumber'] ?? null,
@@ -2208,7 +2292,7 @@ class TrebPropertyHelper
         $url = 'https://query.ampre.ca/odata/Property?'
             . "\$filter={$filter}"
             . '&$orderby=ListingContractDate desc'
-            . '&$top=50'
+            . '&$top=' . ($pinExactCondoUnit ? '50' : '100')
             . "&\$select={$select}";
 
         $valuesByKey = [];
@@ -2226,7 +2310,7 @@ class TrebPropertyHelper
             $rawUrl = 'https://query.ampre.ca/odata/Property?'
                 . "\$filter={$filter}"
                 . '&$orderby=ListingContractDate desc'
-                . '&$top=50';
+                . '&$top=' . ($pinExactCondoUnit ? '50' : '100');
             foreach (['historical', 'live'] as $profile) {
                 $rawPayload = self::ampGetFresh($rawUrl, 12, 2, $profile);
                 foreach ($rawPayload['value'] ?? [] as $item) {
@@ -2252,13 +2336,12 @@ class TrebPropertyHelper
                 return false;
             }
 
-            $itemUnit = trim((string) ($item['UnitNumber'] ?? ''));
+            $itemUnit = self::historyUnitFromRecord($item);
             if ($unitNumber !== '') {
-                return strcasecmp(self::normalizeUnitToken($itemUnit), self::normalizeUnitToken($unitNumber)) === 0;
+                return self::historyUnitsMatch($itemUnit, $unitNumber);
             }
 
-            // Freehold: only listings without a real unit number
-            return $itemUnit === '' || ! self::isUnitToken($itemUnit);
+            return self::historyUnitIdentity($itemUnit) === '';
         }));
 
         Cache::put($unitCacheKey, $filtered, $filtered === [] ? 120 : 900);
@@ -2313,7 +2396,7 @@ class TrebPropertyHelper
         $record = self::enrichRecordAddress($record);
         $streetNumber = trim((string) ($record['StreetNumber'] ?? ''));
         $streetName = trim((string) ($record['StreetName'] ?? ''));
-        $unitNumber = self::isUnitToken($record['UnitNumber'] ?? null) ? trim((string) $record['UnitNumber']) : '';
+        $unitNumber = self::historyUnitFromRecord($record);
 
         if ($streetNumber === '' || $streetName === '') {
             return [];
@@ -2322,8 +2405,8 @@ class TrebPropertyHelper
         $city = self::normalizeCityForHistory($record['City'] ?? null);
 
         // Brief cache: same address+unit is hit by detail + map popup.
-        // v8: city-scoped, exact-token candidates (see boolean FULLTEXT pass below).
-        $cacheKey = 'serik_addr_hist_v9_' . md5(strtolower($streetNumber . '|' . $streetName . '|' . $unitNumber . '|' . $city));
+        // v10: freehold unit labels such as "Unit A bsmt" stay unit-exact.
+        $cacheKey = 'serik_addr_hist_v10_' . md5(strtolower($streetNumber . '|' . $streetName . '|' . $unitNumber . '|' . $city));
 
         return Cache::remember($cacheKey, 300, function () use ($streetNumber, $streetName, $unitNumber, $city) {
             $filterRows = function ($candidates) use ($streetNumber, $streetName, $unitNumber, $city) {
@@ -2336,7 +2419,10 @@ class TrebPropertyHelper
 
                     $itemNumber = trim((string) ($parsed['StreetNumber'] ?? ''));
                     $itemName = strtolower(trim((string) ($parsed['StreetName'] ?? '')));
-                    $itemUnit = trim((string) ($parsed['UnitNumber'] ?? ''));
+                    $itemUnit = self::historyUnitFromRecord($parsed + [
+                        'UnparsedAddress' => $item->name,
+                        'name' => $item->name,
+                    ]);
 
                     if ($itemNumber !== $streetNumber || $itemName !== strtolower($streetName)) {
                         continue;
@@ -2349,10 +2435,10 @@ class TrebPropertyHelper
                     }
 
                     if ($unitNumber !== '') {
-                        if (strcasecmp(self::normalizeUnitToken($itemUnit), self::normalizeUnitToken($unitNumber)) !== 0) {
+                        if (! self::historyUnitsMatch($itemUnit, $unitNumber)) {
                             continue;
                         }
-                    } elseif ($itemUnit !== '' && self::isUnitToken($itemUnit)) {
+                    } elseif (self::historyUnitIdentity($itemUnit) !== '') {
                         continue;
                     }
 
@@ -2473,7 +2559,10 @@ class TrebPropertyHelper
             'event' => self::eventLabel($mlsStatus ?: null, $item->TransactionType ?? null),
             'listing_id' => $item->external_id ?? $item->id,
             'address' => self::formatDisplayAddress($parsed),
-            'unit_number' => self::isUnitToken($parsed['UnitNumber'] ?? null) ? trim((string) $parsed['UnitNumber']) : '',
+            'unit_number' => self::historyUnitFromRecord($parsed + [
+                'UnparsedAddress' => $item->name ?? ($parsed['UnparsedAddress'] ?? ''),
+                'name' => $item->name ?? '',
+            ]),
             'street_number' => trim((string) ($parsed['StreetNumber'] ?? '')),
             'street_name' => trim((string) ($parsed['StreetName'] ?? '')),
         ];
@@ -3162,7 +3251,7 @@ class TrebPropertyHelper
             $event = $item['TransactionType'] ?? 'For Sale';
         }
 
-        $unit = self::isUnitToken($item['UnitNumber'] ?? null) ? trim((string) $item['UnitNumber']) : '';
+        $unit = self::historyUnitFromRecord($item);
 
         // Sold/leased history must show ClosePrice (actual sale), not ListPrice.
         $mlsStatusRaw = (string) ($item['MlsStatus'] ?? '');
@@ -3571,7 +3660,7 @@ class TrebPropertyHelper
     {
         $listingKey = strtoupper(trim($listingKey));
         $authenticated = auth('account')->check() || auth()->check();
-        $cacheKey = 'treb_listing_history_detail_v12_' . $listingKey . ($authenticated ? '_auth' : '_guest');
+        $cacheKey = 'treb_listing_history_detail_v13_' . $listingKey . ($authenticated ? '_auth' : '_guest');
 
         $cached = Cache::get($cacheKey);
         if (is_array($cached) && $cached !== []) {
@@ -3608,8 +3697,8 @@ class TrebPropertyHelper
     {
         $listingKey = strtoupper(trim($listingKey));
         $authenticated = auth('account')->check() || auth()->check();
-        // v11: sold/leased history price uses ClosePrice; auth/guest keys stay split.
-        $cacheKey = 'treb_listing_history_detail_v12_' . $listingKey . ($authenticated ? '_auth' : '_guest');
+        // v13: freehold unit labels such as "Unit A bsmt" stay unit-exact.
+        $cacheKey = 'treb_listing_history_detail_v13_' . $listingKey . ($authenticated ? '_auth' : '_guest');
 
         $cached = Cache::get($cacheKey);
         if (is_array($cached)) {
@@ -3794,9 +3883,7 @@ class TrebPropertyHelper
     protected static function filterHistoryRowsToSameUnit(array $rows, array $record): array
     {
         $record = self::enrichRecordAddress($record);
-        $unitNumber = self::isUnitToken($record['UnitNumber'] ?? null)
-            ? self::normalizeUnitToken((string) $record['UnitNumber'])
-            : '';
+        $unitNumber = self::historyUnitFromRecord($record);
         $streetNumber = trim((string) ($record['StreetNumber'] ?? ''));
         $streetName = strtolower(trim((string) ($record['StreetName'] ?? '')));
 
@@ -3806,17 +3893,19 @@ class TrebPropertyHelper
             $itemName = strtolower(trim((string) ($row['street_name'] ?? '')));
 
             // Fallback: parse display address when structured fields missing (old cache).
-            if ($itemUnit === '' && $itemNumber === '' && ! empty($row['address'])) {
+            if ($itemUnit === '' && ! empty($row['address'])) {
+                $itemUnit = self::historyUnitFromRecord([
+                    'UnparsedAddress' => (string) $row['address'],
+                    'address' => (string) $row['address'],
+                ]);
+            }
+
+            if ($itemNumber === '' && $itemName === '' && ! empty($row['address'])) {
                 $parsed = self::enrichRecordAddress([
                     'UnparsedAddress' => (string) $row['address'],
                 ]);
-                $itemUnit = self::isUnitToken($parsed['UnitNumber'] ?? null)
-                    ? self::normalizeUnitToken((string) $parsed['UnitNumber'])
-                    : '';
                 $itemNumber = trim((string) ($parsed['StreetNumber'] ?? ''));
                 $itemName = strtolower(trim((string) ($parsed['StreetName'] ?? '')));
-            } elseif ($itemUnit !== '' && ! self::isUnitToken($itemUnit)) {
-                $itemUnit = '';
             }
 
             if ($streetNumber !== '' && $itemNumber !== '' && $itemNumber !== $streetNumber) {
@@ -3828,11 +3917,10 @@ class TrebPropertyHelper
             }
 
             if ($unitNumber !== '') {
-                return strcasecmp(self::normalizeUnitToken($itemUnit), $unitNumber) === 0;
+                return self::historyUnitsMatch($itemUnit, $unitNumber);
             }
 
-            // Detached / freehold: exclude condo/apartment unit rows.
-            return $itemUnit === '' || ! self::isUnitToken($itemUnit);
+            return self::historyUnitIdentity($itemUnit) === '';
         }));
     }
 
@@ -4605,6 +4693,7 @@ class TrebPropertyHelper
             'treb_listing_history_detail_v10_',
             'treb_listing_history_detail_v11_',
             'treb_listing_history_detail_v12_',
+            'treb_listing_history_detail_v13_',
         ] as $prefix) {
             Cache::forget($prefix . $listingKey);
             Cache::forget($prefix . $listingKey . '_guest');
@@ -4902,7 +4991,8 @@ class TrebPropertyHelper
         $record = self::enrichRecordAddress($record);
         $streetNumber = trim((string) ($record['StreetNumber'] ?? ''));
         $streetName = trim((string) ($record['StreetName'] ?? ''));
-        $unitNumber = self::isUnitToken($record['UnitNumber'] ?? null) ? trim((string) $record['UnitNumber']) : '';
+        $unitNumber = self::historyUnitFromRecord($record);
+        $pinExactCondoUnit = $unitNumber !== '' && self::isUnitToken($unitNumber);
         $rollNumber = trim((string) ($record['RollNumber'] ?? ''));
 
         $select = implode(',', [
@@ -4923,7 +5013,7 @@ class TrebPropertyHelper
             $base = "StreetNumber eq '{$streetNumber}' and StreetName eq '{$escapedStreet}'";
             // Condo/apt: pin UnitNumber in OData — otherwise $top=50 returns other
             // units and the exact unit's older sold/leased keys never appear.
-            if ($unitNumber !== '') {
+            if ($pinExactCondoUnit) {
                 $base .= " and UnitNumber eq '" . str_replace("'", "''", $unitNumber) . "'";
             }
             $filters[] = $base;
@@ -4954,7 +5044,7 @@ class TrebPropertyHelper
 
             $url = 'https://query.ampre.ca/odata/Property?'
                 . '$filter=' . rawurlencode($filter)
-                . '&$top=50'
+                . '&$top=' . ($pinExactCondoUnit ? '50' : '100')
                 . '&$orderby=ListingContractDate desc'
                 . '&$select=' . rawurlencode($select);
 
@@ -4975,7 +5065,7 @@ class TrebPropertyHelper
 
                     $itemNumber = trim((string) ($item['StreetNumber'] ?? ''));
                     $itemName = strtolower(trim((string) ($item['StreetName'] ?? '')));
-                    $itemUnit = trim((string) ($item['UnitNumber'] ?? ''));
+                    $itemUnit = self::historyUnitFromRecord($item);
 
                     if ($streetNumber !== '' && $itemNumber !== '' && $itemNumber !== $streetNumber) {
                         continue;
@@ -4984,10 +5074,10 @@ class TrebPropertyHelper
                         continue;
                     }
                     if ($unitNumber !== '') {
-                        if (strcasecmp(self::normalizeUnitToken($itemUnit), self::normalizeUnitToken($unitNumber)) !== 0) {
+                        if (! self::historyUnitsMatch($itemUnit, $unitNumber)) {
                             continue;
                         }
-                    } elseif ($itemUnit !== '' && self::isUnitToken($itemUnit)) {
+                    } elseif (self::historyUnitIdentity($itemUnit) !== '') {
                         continue;
                     }
 
@@ -5254,7 +5344,7 @@ class TrebPropertyHelper
         $record = self::enrichRecordAddress($record);
         $streetNumber = trim((string) ($record['StreetNumber'] ?? ''));
         $streetName = trim((string) ($record['StreetName'] ?? ''));
-        $unitNumber = self::isUnitToken($record['UnitNumber'] ?? null) ? trim((string) $record['UnitNumber']) : '';
+        $unitNumber = self::historyUnitFromRecord($record);
 
         if ($streetNumber === '' || $streetName === '') {
             return;
@@ -5267,6 +5357,7 @@ class TrebPropertyHelper
         $city = self::normalizeCityForHistory($record['City'] ?? null);
         Cache::forget('serik_addr_hist_v8_' . md5(strtolower($streetNumber . '|' . $streetName . '|' . $unitNumber . '|' . $city)));
         Cache::forget('serik_addr_hist_v9_' . md5(strtolower($streetNumber . '|' . $streetName . '|' . $unitNumber . '|' . $city)));
+        Cache::forget('serik_addr_hist_v10_' . md5(strtolower($streetNumber . '|' . $streetName . '|' . $unitNumber . '|' . $city)));
 
         $unitHash = md5(json_encode([
             $record['StreetNumber'] ?? null,
@@ -5275,6 +5366,7 @@ class TrebPropertyHelper
         ]));
         Cache::forget('treb_unit_records_v1_' . $unitHash);
         Cache::forget('treb_unit_records_v2_' . $unitHash);
+        Cache::forget('treb_unit_records_v3_' . $unitHash);
     }
 
     public static function clearListingHistoryCaches(string $listingKey): void
@@ -5285,7 +5377,7 @@ class TrebPropertyHelper
             return;
         }
 
-        foreach (['treb_listing_history_v5_', 'treb_listing_history_v6_', 'treb_listing_history_detail_v6_', 'treb_listing_history_detail_v7_', 'treb_listing_history_detail_v8_', 'treb_listing_history_detail_v9_', 'treb_listing_history_detail_v10_', 'treb_listing_history_detail_v11_', 'treb_listing_history_detail_v12_'] as $prefix) {
+        foreach (['treb_listing_history_v5_', 'treb_listing_history_v6_', 'treb_listing_history_detail_v6_', 'treb_listing_history_detail_v7_', 'treb_listing_history_detail_v8_', 'treb_listing_history_detail_v9_', 'treb_listing_history_detail_v10_', 'treb_listing_history_detail_v11_', 'treb_listing_history_detail_v12_', 'treb_listing_history_detail_v13_'] as $prefix) {
             Cache::forget($prefix . $listingKey);
             Cache::forget($prefix . $listingKey . '_guest');
             Cache::forget($prefix . $listingKey . '_auth');
