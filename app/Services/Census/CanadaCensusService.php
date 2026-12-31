@@ -405,6 +405,13 @@ class CanadaCensusService
             return $cached;
         }
 
+        $stored = $this->durableStore()->getPoint($level, $lat, $lng);
+        if (is_array($stored) && ! empty($stored['dguid'])) {
+            Cache::put($cacheKey, $stored, max(3600, (int) config('census.cache_ttl', 2592000)));
+
+            return $stored;
+        }
+
         $identify = rtrim((string) config('census.statcan.da_identify_url'), '/');
         $url = str_ends_with($identify, '/identify')
             ? substr($identify, 0, -strlen('identify')) . $layer . '/query'
@@ -463,6 +470,7 @@ class CanadaCensusService
             'pruid' => $pruid,
         ];
         Cache::put($cacheKey, $geo, max(3600, (int) config('census.cache_ttl', 2592000)));
+        $this->durableStore()->putPoint($level, $lat, $lng, $geo);
 
         return $geo;
     }
@@ -594,6 +602,13 @@ class CanadaCensusService
             return ['lat' => (float) $cached['lat'], 'lng' => (float) $cached['lng']];
         }
 
+        $stored = $this->durableStore()->getGeocode($address);
+        if (is_array($stored) && isset($stored['lat'], $stored['lng'])) {
+            Cache::put($cacheKey, $stored, max(3600, (int) config('census.cache_ttl', 2592000)));
+
+            return $stored;
+        }
+
         try {
             $response = Http::timeout((int) config('census.geoapify.timeout', 12))
                 ->acceptJson()
@@ -636,6 +651,7 @@ class CanadaCensusService
 
             $coords = ['lat' => $lat, 'lng' => $lng];
             Cache::put($cacheKey, $coords, max(3600, (int) config('census.cache_ttl', 2592000)));
+            $this->durableStore()->putGeocode($address, (float) $coords['lat'], (float) $coords['lng']);
 
             return $coords;
         } catch (Throwable $e) {
@@ -656,6 +672,13 @@ class CanadaCensusService
             return $cached;
         }
 
+        $stored = $this->durableStore()->getPoint('da', $lat, $lng);
+        if (is_array($stored) && ! empty($stored['dguid'])) {
+            Cache::put($cacheKey, $stored, max(3600, (int) config('census.cache_ttl', 2592000)));
+
+            return $stored;
+        }
+
         $verify = (bool) config('census.statcan.geo_ssl_verify', true);
         // Local Windows TLS inspection often breaks StatCan's cert chain.
         if (app()->environment('local') && ! $verify) {
@@ -666,6 +689,7 @@ class CanadaCensusService
         $fromQuery = $this->queryDisseminationArea($lat, $lng, $verify, $lastError);
         if ($fromQuery !== null) {
             Cache::put($cacheKey, $fromQuery, max(3600, (int) config('census.cache_ttl', 2592000)));
+            $this->durableStore()->putPoint('da', $lat, $lng, $fromQuery);
 
             return $fromQuery;
         }
@@ -715,6 +739,7 @@ class CanadaCensusService
             }
 
             Cache::put($cacheKey, $geo, max(3600, (int) config('census.cache_ttl', 2592000)));
+            $this->durableStore()->putPoint('da', $lat, $lng, $geo);
 
             return $geo;
         }
@@ -897,6 +922,14 @@ class CanadaCensusService
             return $cached;
         }
 
+        $stored = $this->durableStore()->getProfile($dguid);
+        if (is_array($stored) && isset($stored['values']) && $this->profileHasCoreMetrics($stored['values']) && $this->profileHasChartCoverage($stored['values'])) {
+            $ttl = max(3600, (int) config('census.cache_ttl', 2592000));
+            Cache::put($cacheKey, $stored, $ttl);
+
+            return $stored;
+        }
+
         $profile = $this->getCensusProfile($dguid, $profileBaseUrl, $level);
         if ($profile === null || ! $this->profileHasCoreMetrics($profile['values'] ?? [])) {
             // Brief negative cache — avoids hammering StatCan / max_execution FatalErrors.
@@ -909,6 +942,9 @@ class CanadaCensusService
             ? max(3600, (int) config('census.cache_ttl', 2592000))
             : 180;
         Cache::put($cacheKey, $profile, $ttl);
+        if ($this->profileHasChartCoverage($profile['values'] ?? [])) {
+            $this->durableStore()->putProfile($dguid, $level, $profile);
+        }
 
         return $profile;
     }
@@ -1045,9 +1081,33 @@ class CanadaCensusService
             return true;
         };
 
+        // One SDMX call for every characteristic is ~19s. The old 40-id DA
+        // chunks took 34–52s because each StatCan round-trip is 11–14s.
+        $allCharIds = [];
+        foreach ($fetchGroups as $group) {
+            foreach ($group as $id) {
+                $allCharIds[(string) $id] = true;
+            }
+        }
+        $allCharIds = array_keys($allCharIds);
+        $oneShotDone = false;
+        if ($allCharIds !== []) {
+            $remaining = min(
+                $budgetSeconds,
+                $this->secondsUntilDeadline(99)
+            );
+            if ($remaining >= 8.0) {
+                $part = $this->fetchProfileChunk($dguid, $allCharIds, $remaining, $base, $level, false);
+                if ($mergeCounts($part) && $this->profileHasCoreMetrics($values) && $this->profileHasChartCoverage($values)) {
+                    $oneShotDone = true;
+                    $chunksCompleted++;
+                }
+            }
+        }
+
         // Summary cards first, one StatCan call at a time. A 6-wide DA wave
         // often returns HTTP 0 for the metric chunk and leaves every card as N/A.
-        foreach ($metricChunks as $metricChunk) {
+        foreach ($oneShotDone ? [] : $metricChunks as $metricChunk) {
             for ($attempt = 1; $attempt <= 3; $attempt++) {
                 $remaining = min(
                     $budgetSeconds - (microtime(true) - $started),
@@ -1080,7 +1140,7 @@ class CanadaCensusService
         $chartBudgetSeconds = $this->secondsUntilDeadline(app()->environment('local') ? 90.0 : 78.0);
         $chartStarted = microtime(true);
         $failedChartChunks = [];
-        foreach (array_chunk($chartChunks, 2) as $wave) {
+        foreach ($oneShotDone ? [] : array_chunk($chartChunks, 2) as $wave) {
             $elapsed = microtime(true) - $chartStarted;
             if ($elapsed >= $chartBudgetSeconds || $this->secondsUntilDeadline(1) <= 0.5) {
                 Log::warning('census.profile.budget_stop', [
@@ -1109,7 +1169,7 @@ class CanadaCensusService
         }
 
         // Sequential retry: a 2-wide wave can still drop a chunk with HTTP 0.
-        foreach ($failedChartChunks as $failedChunk) {
+        foreach ($oneShotDone ? [] : $failedChartChunks as $failedChunk) {
             $retryRemaining = min(
                 $chartBudgetSeconds - (microtime(true) - $chartStarted),
                 $this->secondsUntilDeadline(99)
@@ -1123,7 +1183,7 @@ class CanadaCensusService
             }
         }
 
-        if (! $this->profileHasChartCoverage($values)) {
+        if (! $oneShotDone && ! $this->profileHasChartCoverage($values)) {
             foreach ($chartChunks as $chartChunk) {
                 $missing = false;
                 foreach ($chartChunk as $id) {
@@ -1183,6 +1243,11 @@ class CanadaCensusService
         }
 
         return ['values' => $values, 'rates' => $rates];
+    }
+
+    protected function durableStore(): CensusDurableStore
+    {
+        return app(CensusDurableStore::class);
     }
 
     /**
