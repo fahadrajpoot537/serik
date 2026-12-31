@@ -218,7 +218,8 @@ class MlsStatusTest extends TestCase
         $this->assertStringContainsString('map_meili_v19_', $api);
         $this->assertStringContainsString('map_v34_', $api);
         $this->assertStringContainsString('mlsActive()', $featured);
-        $this->assertStringContainsString('homepage_featured_props_v11:', $featured);
+        $this->assertStringContainsString('homepage_featured_props_v12:', $featured);
+        $this->assertStringContainsString('overlayStoredStatus', $featured);
         $this->assertStringContainsString('isSoldHistory()', $featured);
         $this->assertStringContainsString('HomepageResponseCache::bump()', $observer);
     }

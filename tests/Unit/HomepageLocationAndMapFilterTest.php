@@ -18,6 +18,7 @@ class HomepageLocationAndMapFilterTest extends TestCase
         $this->assertStringContainsString("'Sold', 'Leased', 'Sold Conditional', 'Sold Conditional Escape', 'Leased Conditional'", $action);
         $this->assertStringContainsString('mlsActive()', $action);
         $this->assertStringContainsString('onlyActiveListings', $action);
+        $this->assertStringContainsString('overlayStoredStatus', $action);
         $this->assertStringContainsString('activeQueryValues()', $action);
         $this->assertStringNotContainsString("whereIn('MlsStatus', self::LEASED_STATUSES)", $action);
         $this->assertStringContainsString('ontarioFallback()', $action);

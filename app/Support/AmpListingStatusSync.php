@@ -50,6 +50,57 @@ final class AmpListingStatusSync
     }
 
     /**
+     * Homepage-safe status overlay. Reads the stored AMP snapshot/cache only.
+     * Never calls AMP and never fetches tax facts.
+     *
+     * @return array<string, mixed>
+     */
+    public static function storedRecord(string $listingKey): array
+    {
+        $listingKey = strtoupper(trim($listingKey));
+        if ($listingKey === '' || ! class_exists(TrebPropertyHelper::class)) {
+            return [];
+        }
+
+        try {
+            $record = TrebPropertyHelper::loadStoredAmpSnapshot($listingKey);
+        } catch (\Throwable) {
+            return [];
+        }
+
+        return is_array($record) ? $record : [];
+    }
+
+    /**
+     * Overlay stored TREB status onto the in-memory model. Does not write MySQL
+     * and does not call AMP. Used by homepage cards so a leased listing is not
+     * labeled For Lease while the detail page already shows Leased.
+     */
+    public static function overlayStoredStatus(Property $property): bool
+    {
+        $listingKey = strtoupper(trim((string) ($property->external_id ?? '')));
+        if ($listingKey === '') {
+            return false;
+        }
+
+        $record = self::storedRecord($listingKey);
+        $ampStatus = self::normalize($record['MlsStatus'] ?? null);
+
+        if (! self::differs($ampStatus, $property->MlsStatus ?? null)) {
+            return false;
+        }
+
+        $property->MlsStatus = $ampStatus;
+
+        $transactionType = trim((string) ($record['TransactionType'] ?? ''));
+        if ($transactionType !== '') {
+            $property->TransactionType = $transactionType;
+        }
+
+        return true;
+    }
+
+    /**
      * Overlay a cached TREB status onto the in-memory model. Does not write MySQL.
      */
     public static function overlayCachedStatus(Property $property): bool

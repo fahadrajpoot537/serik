@@ -55,6 +55,8 @@ class ActiveListingScopeTest extends TestCase
 
         $this->assertStringContainsString('mlsActive()', $action);
         $this->assertStringContainsString('isPublicActiveListing()', $action);
+        $this->assertStringContainsString('overlayStoredStatus', $action);
+        $this->assertStringNotContainsString('overlayCachedStatus', $action);
         $this->assertStringContainsString('HomepageResponseCache::bump()', $observer);
         $this->assertStringContainsString("wasChanged('MlsStatus')", $observer);
         $this->assertStringContainsString('overlayCachedStatus', $detail);

@@ -32,6 +32,10 @@ class AmpListingStatusSyncTest extends TestCase
         $this->assertStringContainsString('fetchAmpPropertiesByKeysDetailed', $api);
         $helper = file_get_contents(base_path('platform/themes/homzen/src/Supports/TrebPropertyHelper.php'));
         $this->assertStringContainsString('fetchAmpPropertyByKeyDetailed', $helper);
+        $sync = file_get_contents(base_path('app/Support/AmpListingStatusSync.php'));
+        $this->assertStringContainsString('function overlayStoredStatus', $sync);
+        $this->assertStringContainsString('loadStoredAmpSnapshot', $sync);
+        $this->assertStringNotContainsString('fetchTaxFactsFromAmp', $sync);
         $this->assertStringContainsString('ListingKey eq is required to see leased, expired, and terminated rows', $helper);
         $this->assertStringContainsString("'--max-runtime' => 240", $schedule);
         $console = file_get_contents(base_path('routes/console.php'));

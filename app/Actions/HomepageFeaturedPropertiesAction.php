@@ -77,11 +77,12 @@ class HomepageFeaturedPropertiesAction
         $cityKey = $visitorCity ? strtolower((string) $visitorCity) : 'ontario';
         $geoKey = round($lat, 2) . ':' . round($lng, 2);
         $version = HomepageFeaturedCache::version();
-        $cacheKey = "homepage_featured_props_v11:{$version}:{$cityKey}:{$geoKey}:{$limit}";
+        $cacheKey = "homepage_featured_props_v12:{$version}:{$cityKey}:{$geoKey}:{$limit}";
 
         try {
             // Cache listing IDs only. MlsStatus can change from For Lease to Leased
-            // after the ID list is stored, so cards must be hydrated from the database.
+            // after the ID list is stored, so cards must be hydrated from the database
+            // and then overlaid with the same cached TREB status the detail page uses.
             $cached = \App\Support\SerikCache::remember($cacheKey, self::cacheTtl(), function () use ($limit, $visitorCity, $lat, $lng, $location) {
                 $idPayload = $this->resolveIds($limit, $visitorCity, $lat, $lng);
 
@@ -314,18 +315,25 @@ class HomepageFeaturedPropertiesAction
             ->whereIn('id', $ids)
             ->with($relations)
             ->get()
+            ->each(function (Property $property): void {
+                // Detail pages overlay cached TREB status in memory. Homepage
+                // cards must use that same stored status or a leased home still
+                // stored as New/Price Change is labeled For Lease until the next sync.
+                \App\Support\AmpListingStatusSync::overlayStoredStatus($property);
+            })
             ->sortBy(static fn (Property $p) => $order[$p->id] ?? 9999)
             ->values();
     }
 
     /**
-     * Database MlsStatus wins over the search index. A leased home can still be
+     * Current MlsStatus wins over the search index. A leased home can still be
      * indexed as For Lease until the next sync.
      */
     private function onlyActiveListings(Collection $properties, int $limit): Collection
     {
         return $properties
             ->filter(function (Property $property): bool {
+                \App\Support\AmpListingStatusSync::overlayStoredStatus($property);
                 if (! $property->isPublicActiveListing() || $property->isSoldHistory()) {
                     return false;
                 }
