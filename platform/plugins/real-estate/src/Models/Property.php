@@ -574,6 +574,11 @@ class Property extends BaseModel
         ], true);
     }
 
+    public function isPublicActiveListing(): bool
+    {
+        return \App\Support\MlsStatus::isPublicActiveProperty($this);
+    }
+
     /*
     |--------------------------------------------------------------------------
     | Laravel Scout / Meilisearch

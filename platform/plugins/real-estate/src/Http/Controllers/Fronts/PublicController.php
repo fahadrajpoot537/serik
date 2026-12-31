@@ -234,14 +234,7 @@ class PublicController extends BaseController
                     $meiliTotal = app(\Botble\RealEstate\Services\PropertySearchService::class)
                         ->searchEstimatedTotal('', [
                             'residential_only' => true,
-                            'statuses' => [
-                                'New',
-                                'Active',
-                                'Ext',
-                                'Extension',
-                                'Price Change',
-                                'Active Under Contract',
-                            ],
+                            'statuses' => \App\Support\MlsStatus::activeQueryValues(),
                         ]);
                     if ($meiliTotal === null) {
                         return;

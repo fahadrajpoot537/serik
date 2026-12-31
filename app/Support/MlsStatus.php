@@ -26,6 +26,8 @@ final class MlsStatus
 
     public const WITHDRAWN = 'Withdrawn';
 
+    public const DEAL_FELL_THROUGH = 'Deal Fell Through';
+
     public const UNAVAILABLE = 'Unavailable';
 
     public const SOLD = 'Sold';
@@ -44,6 +46,8 @@ final class MlsStatus
         'canceled' => self::CANCELLED,
         'terminated' => self::TERMINATED,
         'withdrawn' => self::WITHDRAWN,
+        'deal fell through' => self::DEAL_FELL_THROUGH,
+        'dft' => self::DEAL_FELL_THROUGH,
     ];
 
     /**
@@ -95,6 +99,9 @@ final class MlsStatus
             'Canceled',
             self::TERMINATED,
             self::WITHDRAWN,
+            self::DEAL_FELL_THROUGH,
+            'Deleted',
+            'Draft',
         ];
     }
 
@@ -207,6 +214,7 @@ final class MlsStatus
             $isDelisted && $normalized === self::CANCELLED => 'cancelled',
             $isDelisted && $normalized === self::TERMINATED => 'terminated',
             $isDelisted && $normalized === self::WITHDRAWN => 'withdrawn',
+            $isDelisted && $normalized === self::DEAL_FELL_THROUGH => 'unavailable',
             $isDelisted => 'unavailable',
             $display === 'For Lease' => 'for-lease',
             default => 'for-sale',
@@ -238,6 +246,21 @@ final class MlsStatus
                 'transaction_type' => isset($property->TransactionType) ? (string) $property->TransactionType : '',
             ]
         );
+    }
+
+    /**
+     * Public active inventory: feed MlsStatus is an on-market token.
+     * Blank, sold, leased, expired, terminated, suspended, withdrawn,
+     * deal-fell-through, and unknown values are not active.
+     */
+    public static function isPublicActive(?string $raw, array $context = []): bool
+    {
+        return (bool) (self::resolve($raw, $context)['is_active'] ?? false);
+    }
+
+    public static function isPublicActiveProperty(object $property): bool
+    {
+        return (bool) (self::forProperty($property)['is_active'] ?? false);
     }
 
     /**
@@ -280,6 +303,7 @@ final class MlsStatus
                 self::CANCELLED,
                 self::TERMINATED,
                 self::WITHDRAWN,
+                self::DEAL_FELL_THROUGH,
                 self::UNAVAILABLE,
             ],
             'delisted_query' => self::delistedQueryValues(),

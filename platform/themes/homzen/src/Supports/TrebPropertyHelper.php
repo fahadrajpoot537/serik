@@ -2536,7 +2536,7 @@ class TrebPropertyHelper
     protected static function dbPropertyToHistoryRow(object $item, array $parsed): array
     {
         $mlsStatus = (string) ($item->MlsStatus ?? '');
-        $isActive = in_array($mlsStatus, ['New', 'Active', 'Ext', 'Price Change', 'Active Under Contract'], true);
+        $isActive = \App\Support\MlsStatus::isPublicActive($mlsStatus);
 
         $dateEnd = null;
         if (! $isActive) {
@@ -4775,6 +4775,14 @@ class TrebPropertyHelper
      */
     public static function fetchAmpPropertiesByKeys(array $listingKeys): array
     {
+        return self::fetchAmpPropertiesByKeysDetailed($listingKeys)['records'];
+    }
+
+    /**
+     * @return array{ok: bool, records: array<string, array<string, mixed>>}
+     */
+    public static function fetchAmpPropertiesByKeysDetailed(array $listingKeys): array
+    {
         $keys = [];
         foreach ($listingKeys as $listingKey) {
             $listingKey = strtoupper(trim((string) $listingKey));
@@ -4785,7 +4793,7 @@ class TrebPropertyHelper
         $keys = array_values($keys);
 
         if ($keys === [] || ! self::canFetchRemoteAmp()) {
-            return [];
+            return ['ok' => false, 'records' => []];
         }
 
         $quoted = implode(',', array_map(
@@ -4805,7 +4813,7 @@ class TrebPropertyHelper
         }
 
         if (! $response['ok'] || ! is_array($response['data']['value'] ?? null)) {
-            return [];
+            return ['ok' => false, 'records' => []];
         }
 
         $records = [];
@@ -4822,7 +4830,66 @@ class TrebPropertyHelper
             $records[$listingKey] = $record;
         }
 
-        return $records;
+        // Live AMP tokens can return HTTP 200 with only the still-active keys.
+        // AUTH1 / ListingKey eq is required to see leased, expired, and terminated rows.
+        $absent = [];
+        $failedKeys = [];
+        foreach ($keys as $listingKey) {
+            if (isset($records[$listingKey])) {
+                continue;
+            }
+            $one = self::fetchAmpPropertyByKeyDetailed($listingKey);
+            if (! ($one['ok'] ?? false)) {
+                $failedKeys[] = $listingKey;
+                continue;
+            }
+            if (is_array($one['record'] ?? null) && $one['record'] !== []) {
+                $records[$listingKey] = $one['record'];
+                continue;
+            }
+            $absent[] = $listingKey;
+        }
+
+        return ['ok' => true, 'records' => $records, 'absent' => $absent, 'failed_keys' => $failedKeys];
+    }
+
+    /**
+     * @return array{ok: bool, record: ?array<string, mixed>}
+     */
+    public static function fetchAmpPropertyByKeyDetailed(string $listingKey): array
+    {
+        $listingKey = strtoupper(trim($listingKey));
+        if ($listingKey === '' || ! self::canFetchRemoteAmp()) {
+            return ['ok' => false, 'record' => null];
+        }
+
+        $filter = rawurlencode("ListingKey eq '{$listingKey}'");
+        $select = rawurlencode(self::propertyDetailSelectFields());
+        $attempts = [
+            "https://query.ampre.ca/odata/Property?\$filter={$filter}&\$top=1&\$select={$select}",
+            "https://query.ampre.ca/odata/Property?\$filter={$filter}&\$top=1",
+        ];
+
+        $sawSuccess = false;
+        foreach ($attempts as $url) {
+            $response = self::ampRequest($url, 30, 2, 'fetchAmpPropertyByKeyDetailed', $listingKey, 'all');
+            if (! $response['ok'] && self::isAmpSelectFieldError($response)) {
+                continue;
+            }
+            if (! $response['ok'] || ! is_array($response['data']['value'] ?? null)) {
+                continue;
+            }
+            $sawSuccess = true;
+            $record = $response['data']['value'][0] ?? null;
+            if (is_array($record) && $record !== []) {
+                $record = self::enrichRecordAddress($record);
+                self::persistAmpSnapshot($listingKey, $record);
+
+                return ['ok' => true, 'record' => $record];
+            }
+        }
+
+        return ['ok' => $sawSuccess, 'record' => null];
     }
 
     public static function extractMainBedroomsFromAmp(array $item): int
@@ -5177,7 +5244,7 @@ class TrebPropertyHelper
         }
 
         $mlsStatus = (string) ($item['MlsStatus'] ?? 'New');
-        $isActive = in_array($mlsStatus, ['New', 'Active', 'Ext', 'Price Change', 'Active Under Contract'], true);
+        $isActive = \App\Support\MlsStatus::isPublicActive($mlsStatus);
         $portalStatus = $isActive
             ? 'selling'
             : (self::isSoldHistoryMlsStatus($mlsStatus)

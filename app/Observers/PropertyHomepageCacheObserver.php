@@ -16,6 +16,10 @@ class PropertyHomepageCacheObserver
 
     public function saved(Property $property): void
     {
+        if ($property->wasRecentlyCreated || $property->wasChanged('MlsStatus')) {
+            $this->invalidateHomepageHtml();
+        }
+
         if (! $this->shouldInvalidate($property)) {
             return;
         }
@@ -25,6 +29,7 @@ class PropertyHomepageCacheObserver
 
     public function deleted(Property $property): void
     {
+        $this->invalidateHomepageHtml();
         $this->invalidate();
     }
 
@@ -61,12 +66,14 @@ class PropertyHomepageCacheObserver
             return;
         }
 
-        // Do NOT bump HomepageResponseCache here — MLS writes were causing
-        // constant full-page cold misses (~13s). HTML cache expires on TTL /
-        // CMS edits / explicit warm instead.
         HomepageFeaturedCache::bump();
         RealEstateCountCache::bump();
         ShortcodeRenderCache::bumpPropertyDependents();
         HomepageFragmentCache::bumpPropertyDependents();
+    }
+
+    private function invalidateHomepageHtml(): void
+    {
+        \App\Support\HomepageResponseCache::bump();
     }
 }

@@ -81,14 +81,7 @@ class PropertyBuilder extends BaseQueryBuilder
      */
     public function mlsActive(?array $statuses = null): static
     {
-        $statuses ??= [
-            'New',
-            'Active',
-            'Ext',
-            'Extension',
-            'Price Change',
-            'Active Under Contract',
-        ];
+        $statuses ??= \App\Support\MlsStatus::activeQueryValues();
 
         $this->whereIn('MlsStatus', $statuses);
 

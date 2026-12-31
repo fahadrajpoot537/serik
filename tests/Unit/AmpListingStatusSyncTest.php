@@ -26,6 +26,13 @@ class AmpListingStatusSyncTest extends TestCase
         $this->assertStringContainsString('function syncStaleLocalListingStatuses', $api);
         $this->assertStringContainsString('serik:sync-stale-status', $schedule);
         $this->assertStringContainsString('serik:sync-sold', $schedule);
+        $console = file_get_contents(base_path('routes/console.php'));
+        $this->assertStringContainsString('serik:repair-listing-status', $console);
+        $this->assertStringContainsString('markListingRemovedFromFeed', $api);
+        $this->assertStringContainsString('fetchAmpPropertiesByKeysDetailed', $api);
+        $helper = file_get_contents(base_path('platform/themes/homzen/src/Supports/TrebPropertyHelper.php'));
+        $this->assertStringContainsString('fetchAmpPropertyByKeyDetailed', $helper);
+        $this->assertStringContainsString('ListingKey eq is required to see leased, expired, and terminated rows', $helper);
         $this->assertStringContainsString("'--max-runtime' => 240", $schedule);
         $console = file_get_contents(base_path('routes/console.php'));
         $this->assertStringContainsString('@set_time_limit(0);', $console);

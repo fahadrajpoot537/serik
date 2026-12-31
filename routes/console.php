@@ -230,6 +230,53 @@ Artisan::command('serik:sync-stale-status {--limit=80 : Active local listings to
     $this->info('Done.');
 })->purpose('Repair stale local MLS statuses from TREB without inventing missing listings');
 
+Artisan::command('serik:repair-listing-status
+    {--dry-run : Count TREB mismatches without writing}
+    {--limit=200 : Active local listings to check in this run}
+    {--after-id=0 : Resume after this local property id}
+    {--max-runtime=90 : Stop cleanly after N seconds}', function () {
+    @set_time_limit(0);
+    $dryRun = (bool) $this->option('dry-run');
+    $limit = max(1, min(500, (int) $this->option('limit')));
+    $afterId = max(0, (int) $this->option('after-id'));
+    $maxRuntime = max(15, min(600, (int) $this->option('max-runtime')));
+    $deadline = microtime(true) + $maxRuntime;
+
+    $active = \App\Support\MlsStatus::activeQueryValues();
+    $localActive = \Illuminate\Support\Facades\DB::table('re_properties')->whereIn('MlsStatus', $active)->count();
+    $localBlank = \Illuminate\Support\Facades\DB::table('re_properties')
+        ->where(function ($q) {
+            $q->whereNull('MlsStatus')->orWhere('MlsStatus', '');
+        })
+        ->count();
+    $this->info('Local active rows: '.$localActive);
+    $this->info('Local blank MlsStatus rows: '.$localBlank);
+    $this->info($dryRun ? 'Dry run — no records will be written or deleted.' : 'Repair run — status updates only, no deletes.');
+
+    $controller = app(PropertyController::class);
+    $totals = ['checked' => 0, 'updated' => 0, 'unchanged' => 0, 'missing' => 0, 'failed' => 0, 'batches' => 0, 'next_id' => $afterId];
+
+    while (microtime(true) < $deadline) {
+        $result = $controller->syncStaleLocalListingStatuses($limit, 15, $dryRun, $afterId);
+        $totals['batches']++;
+        foreach (['checked', 'updated', 'unchanged', 'missing', 'failed'] as $key) {
+            $totals[$key] += (int) ($result[$key] ?? 0);
+        }
+        $nextId = (int) ($result['next_id'] ?? 0);
+        $totals['next_id'] = $nextId;
+        if (! empty($result['skipped']) || (int) ($result['checked'] ?? 0) === 0 || $nextId <= $afterId) {
+            break;
+        }
+        $afterId = $nextId;
+        if ($dryRun) {
+            // Dry-run walks forward in this process only.
+        }
+    }
+
+    $this->line(json_encode($totals, JSON_PRETTY_PRINT));
+    $this->info('Done.');
+})->purpose('Repair stale local MLS statuses from TREB; dry-run first; never deletes records');
+
 Artisan::command('serik:geocode {--rounds=5 : Max geocode batches} {--listing= : Geocode a single MLS/external id}', function () {
     $controller = app(PropertyController::class);
     $rounds = max(1, min(20, (int) $this->option('rounds')));

@@ -24,16 +24,6 @@ class HomepageFeaturedPropertiesAction
         return max(60, (int) config('serik.cache.featured_ttl', self::CACHE_SECONDS));
     }
 
-    /**
-     * "Properties for Sale" is active inventory only.
-     * Sold and leased rows belong in Sold History, even when TransactionType is still For Lease.
-     */
-    private const SALE_SECTION_EXCLUDED = [
-        'Sold', 'Sold Conditional', 'Sold Conditional Escape',
-        'Leased', 'Leased Conditional',
-        'Expired', 'Terminated', 'Suspended', 'Cancelled', 'Canceled', 'Withdrawn',
-    ];
-
     private const SOLD_STATUSES = [
         'Sold', 'Leased', 'Sold Conditional', 'Sold Conditional Escape', 'Leased Conditional',
     ];
@@ -87,7 +77,7 @@ class HomepageFeaturedPropertiesAction
         $cityKey = $visitorCity ? strtolower((string) $visitorCity) : 'ontario';
         $geoKey = round($lat, 2) . ':' . round($lng, 2);
         $version = HomepageFeaturedCache::version();
-        $cacheKey = "homepage_featured_props_v10:{$version}:{$cityKey}:{$geoKey}:{$limit}";
+        $cacheKey = "homepage_featured_props_v11:{$version}:{$cityKey}:{$geoKey}:{$limit}";
 
         try {
             // Cache listing IDs only. MlsStatus can change from For Lease to Leased
@@ -105,13 +95,21 @@ class HomepageFeaturedPropertiesAction
             });
 
             $hydratedSale = $this->hydrate($cached['sale'] ?? [], $limit * 4);
-            $sale = $this->onlyForSaleOrLeased($hydratedSale, $limit);
+            $sale = $this->onlyActiveListings($hydratedSale, $limit);
 
             // Cached IDs can include homes that leased after the list was stored.
-            if ($sale->count() < $limit && $hydratedSale->count() > $sale->count()) {
+            if ($sale->count() < $limit) {
                 $fresh = $this->resolveIds($limit, $visitorCity, $lat, $lng);
-                $sale = $this->onlyForSaleOrLeased(
+                $sale = $this->onlyActiveListings(
                     $this->hydrate($fresh['sale'] ?? [], $limit * 4),
+                    $limit
+                );
+            }
+
+            if ($sale->count() < $limit) {
+                $fillIds = $this->mysqlIds(false, $limit * 4, null, $sale->pluck('id')->all());
+                $sale = $this->onlyActiveListings(
+                    $sale->concat($this->hydrate($fillIds, $limit * 4))->unique('id')->values(),
                     $limit
                 );
             }
@@ -169,7 +167,7 @@ class HomepageFeaturedPropertiesAction
     /**
      * @return list<int>
      */
-    private function mysqlIds(bool $sold, int $limit, ?string $visitorCity): array
+    private function mysqlIds(bool $sold, int $limit, ?string $visitorCity, array $excludeIds = []): array
     {
         $q = Property::query()
             ->select(['id'])
@@ -192,12 +190,17 @@ class HomepageFeaturedPropertiesAction
                     ->orWhere('ClosePrice', '>', 0);
             });
         } else {
-            $q->whereNotIn('MlsStatus', self::SALE_SECTION_EXCLUDED)
+            $q->mlsActive()
                 ->where(function ($tx) {
                     $tx->whereIn('TransactionType', ['For Sale', 'For Lease'])
                         ->orWhereNull('TransactionType')
                         ->orWhere('TransactionType', '');
                 });
+        }
+
+        $excludeIds = array_values(array_filter(array_map('intval', $excludeIds)));
+        if ($excludeIds !== []) {
+            $q->whereNotIn('id', $excludeIds);
         }
 
         if ($visitorCity && strcasecmp($visitorCity, 'ontario') !== 0 && strcasecmp($visitorCity, 'on') !== 0) {
@@ -236,7 +239,7 @@ class HomepageFeaturedPropertiesAction
             $base['status'] = 'Sold';
             $base['sort'] = ['close_ts:desc', 'listing_contract_ts:desc'];
         } else {
-            $base['exclude_statuses'] = self::SALE_SECTION_EXCLUDED;
+            $base['statuses'] = \App\Support\MlsStatus::activeQueryValues();
             $base['transactions'] = ['For Sale', 'For Lease'];
             $base['sort'] = ['listing_contract_ts:desc'];
         }
@@ -319,22 +322,17 @@ class HomepageFeaturedPropertiesAction
      * Database MlsStatus wins over the search index. A leased home can still be
      * indexed as For Lease until the next sync.
      */
-    private function onlyForSaleOrLeased(Collection $properties, int $limit): Collection
+    private function onlyActiveListings(Collection $properties, int $limit): Collection
     {
         return $properties
             ->filter(function (Property $property): bool {
-                if ($property->isSoldHistory()) {
-                    return false;
-                }
-
-                $status = trim((string) $property->MlsStatus);
-                if (in_array($status, self::SALE_SECTION_EXCLUDED, true)) {
+                if (! $property->isPublicActiveListing() || $property->isSoldHistory()) {
                     return false;
                 }
 
                 $transaction = trim((string) ($property->TransactionType ?? ''));
 
-                return $transaction === '' || in_array($transaction, ['For Sale', 'For Lease'], true);
+                return $transaction === '' || in_array($transaction, ['For Sale', 'For Lease', 'For Sub-Lease'], true);
             })
             ->take($limit)
             ->values();

@@ -260,14 +260,7 @@ class RelatedPropertiesService
             $opts = $isSoldListing
                 ? ['statuses' => $soldStatuses]
                 : [
-                    'statuses' => [
-                        'New',
-                        'Active',
-                        'Ext',
-                        'Extension',
-                        'Price Change',
-                        'Active Under Contract',
-                    ],
+                    'statuses' => \App\Support\MlsStatus::activeQueryValues(),
                 ];
             $applied = $search->constrainQueryToCity($query, $cityName, 2000, true, $opts);
             if (! $applied) {

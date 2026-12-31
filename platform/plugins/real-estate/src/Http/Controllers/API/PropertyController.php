@@ -4566,7 +4566,7 @@ class PropertyController extends BaseController
                     $q->whereNull('latitude')->orWhere('latitude', 0)
                         ->orWhereNull('longitude')->orWhere('longitude', 0);
                 })
-                ->whereIn('MlsStatus', ['New', 'Price Change', 'Extension', 'Previous Status'])
+                ->whereIn('MlsStatus', \App\Support\MlsStatus::activeQueryValues())
                 ->limit(8)
                 ->pluck('id')
                 ->all();
@@ -5753,16 +5753,17 @@ class PropertyController extends BaseController
 
     /**
      * Repair local rows whose stored MlsStatus no longer matches TREB.
-     * Walks active inventory in small ListingKey batches. Missing AMP rows
-     * are left unchanged — status is never inferred.
+     * Walks active inventory in small ListingKey batches. When AMP succeeds
+     * and a ListingKey is absent, the local row is marked Unavailable.
+     * Records are never deleted.
      *
-     * @return array{checked:int,updated:int,unchanged:int,missing:int,next_id:int}
+     * @return array{checked:int,updated:int,unchanged:int,missing:int,next_id:int,failed:int}
      */
-    public function syncStaleLocalListingStatuses(int $limit = 80, int $chunk = 15): array
+    public function syncStaleLocalListingStatuses(int $limit = 80, int $chunk = 15, bool $dryRun = false, ?int $afterId = null): array
     {
-        $limit = max(1, min(200, $limit));
+        $limit = max(1, min(500, $limit));
         $chunk = max(5, min(25, $chunk));
-        $out = ['checked' => 0, 'updated' => 0, 'unchanged' => 0, 'missing' => 0, 'next_id' => 0];
+        $out = ['checked' => 0, 'updated' => 0, 'unchanged' => 0, 'missing' => 0, 'failed' => 0, 'next_id' => 0, 'dry_run' => $dryRun];
 
         if (! TrebPropertyHelper::canFetchRemoteAmp()) {
             $out['skipped'] = 'amp unavailable';
@@ -5771,7 +5772,7 @@ class PropertyController extends BaseController
         }
 
         $cursorKey = 'serik:stale_status_after_id';
-        $afterId = (int) Cache::get($cursorKey, 0);
+        $afterId = $afterId ?? (int) Cache::get($cursorKey, 0);
 
         $rows = Property::query()
             ->where('id', '>', $afterId)
@@ -5783,7 +5784,9 @@ class PropertyController extends BaseController
             ->get(['id', 'external_id', 'MlsStatus', 'listing_modified_at']);
 
         if ($rows->isEmpty()) {
-            Cache::put($cursorKey, 0, 86400 * 7);
+            if (! $dryRun) {
+                Cache::put($cursorKey, 0, 86400 * 7);
+            }
             $out['next_id'] = 0;
 
             return $out;
@@ -5798,7 +5801,14 @@ class PropertyController extends BaseController
         }
 
         foreach (array_chunk(array_keys($byKey), $chunk) as $keys) {
-            $records = TrebPropertyHelper::fetchAmpPropertiesByKeys($keys);
+            $fetched = TrebPropertyHelper::fetchAmpPropertiesByKeysDetailed($keys);
+            if (! ($fetched['ok'] ?? false)) {
+                $out['failed'] += count($keys);
+                continue;
+            }
+            $records = $fetched['records'] ?? [];
+            $absent = array_fill_keys($fetched['absent'] ?? [], true);
+            $failedKeys = array_fill_keys($fetched['failed_keys'] ?? [], true);
 
             foreach ($keys as $key) {
                 $out['checked']++;
@@ -5806,7 +5816,20 @@ class PropertyController extends BaseController
                 $record = $records[$key] ?? null;
 
                 if (! is_array($record) || $record === []) {
+                    if (isset($failedKeys[$key]) || ! isset($absent[$key])) {
+                        $out['failed']++;
+                        continue;
+                    }
                     $out['missing']++;
+                    if ($dryRun) {
+                        continue;
+                    }
+                    $property = Property::query()->find((int) $local->id);
+                    if ($property === null) {
+                        continue;
+                    }
+                    $this->markListingRemovedFromFeed($property);
+                    $out['updated']++;
                     continue;
                 }
 
@@ -5820,6 +5843,11 @@ class PropertyController extends BaseController
 
                 if (! $statusDiffers && ! $ampNewer) {
                     $out['unchanged']++;
+                    continue;
+                }
+
+                if ($dryRun) {
+                    $out['updated']++;
                     continue;
                 }
 
@@ -5847,10 +5875,35 @@ class PropertyController extends BaseController
         }
 
         $nextId = (int) $rows->last()->id;
-        Cache::put($cursorKey, $nextId, 86400 * 7);
+        if (! $dryRun) {
+            Cache::put($cursorKey, $nextId, 86400 * 7);
+        }
         $out['next_id'] = $nextId;
 
         return $out;
+    }
+
+    private function markListingRemovedFromFeed(Property $property): void
+    {
+        if (strcasecmp(trim((string) $property->MlsStatus), \App\Support\MlsStatus::UNAVAILABLE) === 0) {
+            return;
+        }
+
+        $property->MlsStatus = \App\Support\MlsStatus::UNAVAILABLE;
+        $property->status = 'draft';
+        $property->save();
+
+        try {
+            $property->searchable();
+        } catch (\Throwable) {
+            //
+        }
+
+        $key = strtoupper(trim((string) $property->external_id));
+        if ($key !== '') {
+            Cache::forget('smart_search_mls:' . $key);
+            Cache::forget('serik:hydrated:' . $key);
+        }
     }
 
     private function syncRecentSoldListingsFromAmp(int $days, int $maxPages = 10, int $maxRuntime = 240, bool $geocode = false): array
@@ -7349,13 +7402,17 @@ class PropertyController extends BaseController
                 is_string($transaction) ? $transaction : null
             );
 
-            $activeStatuses = ['New', 'Price Change', 'Extension', 'Previous Status'];
+            $activeStatuses = \App\Support\MlsStatus::activeQueryValues();
             $soldStatuses = ['Sold', 'Sold Conditional', 'Sold Conditional Escape', 'Leased', 'Leased Conditional'];
             $delistedStatuses = \App\Support\MlsStatus::delistedQueryValues();
             $isSoldOrDelistedFilter = $statuses !== [] && ! empty(array_intersect($statuses, array_merge($soldStatuses, $delistedStatuses)));
+            $frontendActive = ['New', 'Price Change', 'Extension', 'Previous Status'];
             $isActiveFilter = $statuses !== []
-                && empty(array_diff($activeStatuses, $statuses))
-                && count(array_intersect($statuses, $activeStatuses)) === count($activeStatuses);
+                && empty(array_diff($statuses, $activeStatuses))
+                && (
+                    empty(array_diff($frontendActive, $statuses))
+                    || empty(array_diff($activeStatuses, $statuses))
+                );
 
             // Transaction stays on for every category. A leased home keeps
             // TransactionType "For Lease" after it leases, and a sold home keeps
@@ -7437,7 +7494,7 @@ class PropertyController extends BaseController
                     }
                 });
             } elseif ($transactionValues !== []) {
-                $query->whereNotIn('MlsStatus', array_merge($soldStatuses, $delistedStatuses));
+                $query->whereIn('MlsStatus', \App\Support\MlsStatus::activeQueryValues());
             }
 
             // --- Bedrooms ---
@@ -7722,7 +7779,7 @@ class PropertyController extends BaseController
         if ($statuses !== []) {
             $opts['statuses'] = $statuses;
         } elseif (! empty($transaction) && $transaction !== 'null') {
-            $opts['exclude_statuses'] = $soldOrDelisted;
+            $opts['statuses'] = \App\Support\MlsStatus::activeQueryValues();
         }
 
         $hits = null;
@@ -7880,8 +7937,14 @@ class PropertyController extends BaseController
                     $dbMls = trim((string) ($row->MlsStatus ?? ''));
                     $dbTx = trim((string) ($row->TransactionType ?? ''));
                     $isSoldHistory = TrebPropertyHelper::isSoldHistoryMlsStatus($dbMls);
+                    $frontendActive = ['New', 'Price Change', 'Extension', 'Previous Status'];
+                    $activeQuery = \App\Support\MlsStatus::activeQueryValues();
                     $activeRequested = $requestedStatuses !== []
-                        && empty(array_diff(['New', 'Price Change', 'Extension', 'Previous Status'], $requestedStatuses));
+                        && empty(array_diff($requestedStatuses, $activeQuery))
+                        && (
+                            empty(array_diff($frontendActive, $requestedStatuses))
+                            || empty(array_diff($activeQuery, $requestedStatuses))
+                        );
 
                     // Hard filter against live DB status (Meili can be stale).
                     if ($activeRequested) {

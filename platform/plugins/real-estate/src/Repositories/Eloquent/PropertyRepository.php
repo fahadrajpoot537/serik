@@ -244,14 +244,7 @@ class PropertyRepository extends RepositoriesAbstract implements PropertyInterfa
                     $meiliOpts = [
                         'limit' => max(200, ((int) ($params['paginate']['per_page'] ?? 12)) * 20),
                         'subtypes' => $subtypes,
-                        'statuses' => [
-                            'New',
-                            'Active',
-                            'Ext',
-                            'Extension',
-                            'Price Change',
-                            'Active Under Contract',
-                        ],
+                        'statuses' => \App\Support\MlsStatus::activeQueryValues(),
                         'sort' => ['id:desc'],
                     ];
                     $browseType = (string) ($filters['type'] ?? '');
@@ -395,14 +388,7 @@ class PropertyRepository extends RepositoriesAbstract implements PropertyInterfa
 
             $search = app(\Botble\RealEstate\Services\PropertySearchService::class);
             $cityOpts = [
-                'statuses' => [
-                    'New',
-                    'Active',
-                    'Ext',
-                    'Extension',
-                    'Price Change',
-                    'Active Under Contract',
-                ],
+                'statuses' => \App\Support\MlsStatus::activeQueryValues(),
             ];
             $typeForCity = (string) ($filters['type'] ?? '');
             if (in_array($typeForCity, [PropertyTypeEnum::RENT, 'rent', 'lease'], true)) {
@@ -769,14 +755,7 @@ class PropertyRepository extends RepositoriesAbstract implements PropertyInterfa
             $opts['status'] = 'Sold';
             $opts['sort'] = ['close_ts:desc', 'id:desc'];
         } else {
-            $opts['statuses'] = [
-                'New',
-                'Active',
-                'Ext',
-                'Extension',
-                'Price Change',
-                'Active Under Contract',
-            ];
+            $opts['statuses'] = \App\Support\MlsStatus::activeQueryValues();
         }
 
         $location = trim((string) ($filters['location'] ?? ''));
@@ -1024,14 +1003,7 @@ class PropertyRepository extends RepositoriesAbstract implements PropertyInterfa
                 $meiliTotal = app(\Botble\RealEstate\Services\PropertySearchService::class)
                     ->searchEstimatedTotal('', [
                         'residential_only' => true,
-                        'statuses' => [
-                            'New',
-                            'Active',
-                            'Ext',
-                            'Extension',
-                            'Price Change',
-                            'Active Under Contract',
-                        ],
+                        'statuses' => \App\Support\MlsStatus::activeQueryValues(),
                     ]);
 
                 $total = $meiliTotal;
@@ -1078,14 +1050,7 @@ class PropertyRepository extends RepositoriesAbstract implements PropertyInterfa
         if ($wantSold) {
             $opts['status'] = 'Sold';
         } else {
-            $opts['statuses'] = [
-                'New',
-                'Active',
-                'Ext',
-                'Extension',
-                'Price Change',
-                'Active Under Contract',
-            ];
+            $opts['statuses'] = \App\Support\MlsStatus::activeQueryValues();
         }
 
         $keyword = '';
@@ -1305,14 +1270,7 @@ class PropertyRepository extends RepositoriesAbstract implements PropertyInterfa
                 'Leased Conditional',
             ]);
         } else {
-            $query->whereIn('MlsStatus', [
-                'New',
-                'Active',
-                'Ext',
-                'Extension',
-                'Price Change',
-                'Active Under Contract',
-            ]);
+            $query->whereIn('MlsStatus', \App\Support\MlsStatus::activeQueryValues());
 
             $type = (string) ($filters['type'] ?? '');
             if (in_array($type, [PropertyTypeEnum::RENT, 'rent', 'lease'], true)) {
@@ -1372,14 +1330,7 @@ class PropertyRepository extends RepositoriesAbstract implements PropertyInterfa
         if ($wantSold) {
             $opts['status'] = 'Sold';
         } else {
-            $opts['statuses'] = [
-                'New',
-                'Active',
-                'Ext',
-                'Extension',
-                'Price Change',
-                'Active Under Contract',
-            ];
+            $opts['statuses'] = \App\Support\MlsStatus::activeQueryValues();
         }
 
         $type = (string) ($filters['type'] ?? '');

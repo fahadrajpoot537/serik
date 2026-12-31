@@ -84,14 +84,7 @@ class SeoNavigationServiceProvider extends ServiceProvider
 
             try {
             $ids = \Illuminate\Support\Facades\Cache::remember($cacheKey, 3600, function () use ($city) {
-                $activeStatuses = [
-                    'New',
-                    'Active',
-                    'Ext',
-                    'Extension',
-                    'Price Change',
-                    'Active Under Contract',
-                ];
+                $activeStatuses = \App\Support\MlsStatus::activeQueryValues();
 
                     $search = app(PropertySearchService::class);
 
