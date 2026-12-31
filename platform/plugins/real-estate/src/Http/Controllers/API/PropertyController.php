@@ -1077,8 +1077,16 @@ class PropertyController extends BaseController
     {
         $key = $item['ListingKey'] ?? null;
 
-        if ($key === null || ! array_key_exists($key, $existing)) {
+        if ($key === null) {
             return false;
+        }
+
+        if (! array_key_exists($key, $existing)) {
+            $upper = strtoupper((string) $key);
+            if (! array_key_exists($upper, $existing)) {
+                return false;
+            }
+            $key = $upper;
         }
 
         $storedRow = $existing[$key];
@@ -5736,7 +5744,9 @@ class PropertyController extends BaseController
     public function syncRecentSoldListings(Request $request)
     {
         $days = max(1, min(120, (int) $request->input('days', 60)));
-        $result = $this->syncRecentSoldListingsFromAmp($days);
+        $maxRuntime = max(30, min(1800, (int) $request->input('max_runtime', 240)));
+        $geocode = filter_var($request->input('geocode', false), FILTER_VALIDATE_BOOLEAN);
+        $result = $this->syncRecentSoldListingsFromAmp($days, 10, $maxRuntime, $geocode);
 
         return response()->json(array_merge(['status' => 'success', 'days' => $days], $result));
     }
@@ -5843,11 +5853,13 @@ class PropertyController extends BaseController
         return $out;
     }
 
-    private function syncRecentSoldListingsFromAmp(int $days, int $maxPages = 10): array
+    private function syncRecentSoldListingsFromAmp(int $days, int $maxPages = 10, int $maxRuntime = 240, bool $geocode = false): array
     {
         if (! TrebPropertyHelper::canFetchRemoteAmp()) {
             return ['imported' => 0, 'updated' => 0, 'geocoded' => 0, 'skipped' => 'amp unavailable'];
         }
+
+        @set_time_limit(0);
 
         $cutoffDate = now()->subDays($days)->format('Y-m-d');
         $maxYear = (int) date('Y') + 1;
@@ -5855,7 +5867,15 @@ class PropertyController extends BaseController
         $top = 200;
         $imported = 0;
         $updated = 0;
+        $unchanged = 0;
+        $stoppedEarly = false;
         $needsGeocodeIds = [];
+        $searchIds = [];
+        $deadline = microtime(true) + max(30, $maxRuntime);
+        $resumeKey = 'serik:sync_sold_resume:' . $days;
+        $resume = Cache::get($resumeKey, []);
+        $startFilter = is_array($resume) ? (int) ($resume['filter'] ?? 0) : 0;
+        $startSkip = is_array($resume) ? (int) ($resume['skip'] ?? 0) : 0;
 
         $statusFilter = "(MlsStatus eq 'Sold' or MlsStatus eq 'Sold Conditional' or MlsStatus eq 'Sold Conditional Escape' or MlsStatus eq 'Leased' or MlsStatus eq 'Leased Conditional' or MlsStatus eq 'Terminated' or MlsStatus eq 'Expired' or MlsStatus eq 'Suspended')";
 
@@ -5875,10 +5895,20 @@ class PropertyController extends BaseController
             "OriginalEntryTimestamp ge {$cutoffDate}T00:00:00Z{$residential}",
         ];
 
-        foreach ($filterSets as $filterBody) {
-            $skip = 0;
+        foreach ($filterSets as $filterIndex => $filterBody) {
+            if ($filterIndex < $startFilter) {
+                continue;
+            }
+
+            $skip = $filterIndex === $startFilter ? $startSkip : 0;
 
             for ($page = 0; $page < $maxPages; $page++) {
+                if (microtime(true) >= $deadline) {
+                    $stoppedEarly = true;
+                    Cache::put($resumeKey, ['filter' => $filterIndex, 'skip' => $skip], 86400);
+                    break 2;
+                }
+
                 $url = 'https://query.ampre.ca/odata/Property?'
                     . '$filter=' . rawurlencode($filterBody)
                     . '&$select=ListingKey,UnparsedAddress,PropertySubType,ListPrice,ClosePrice,PostalCode,'
@@ -5894,7 +5924,15 @@ class PropertyController extends BaseController
                     break;
                 }
 
+                $existing = $this->fetchExistingModifiedMap($payload['value']);
+
                 foreach ($payload['value'] as $item) {
+                    if (microtime(true) >= $deadline) {
+                        $stoppedEarly = true;
+                        Cache::put($resumeKey, ['filter' => $filterIndex, 'skip' => $skip], 86400);
+                        break 3;
+                    }
+
                     $listingKey = strtoupper((string) ($item['ListingKey'] ?? ''));
 
                     if ($listingKey === '') {
@@ -5903,6 +5941,11 @@ class PropertyController extends BaseController
 
                     $subtype = trim((string) ($item['PropertySubType'] ?? ''));
                     if ($subtype !== '' && in_array(rtrim($subtype), TrebPropertyHelper::excludedCommercialSubTypes(), true)) {
+                        continue;
+                    }
+
+                    if ($this->ampItemUnchanged($item, $existing)) {
+                        $unchanged++;
                         continue;
                     }
 
@@ -5954,12 +5997,7 @@ class PropertyController extends BaseController
                     ]);
 
                     $property->save();
-
-                    try {
-                        $property->searchable();
-                    } catch (\Throwable) {
-                        // Search catch-up cron can repair a missed index write.
-                    }
+                    $searchIds[] = (int) $property->id;
 
                     if ((float) ($property->latitude ?? 0) === 0.0) {
                         $needsGeocodeIds[] = (int) $property->id;
@@ -5983,16 +6021,35 @@ class PropertyController extends BaseController
             }
         }
 
+        if ($searchIds !== []) {
+            app(\App\Support\PropertySearchSync::class)->scheduleMany($searchIds);
+        }
+
         $geocoded = 0;
 
-        if ($needsGeocodeIds !== []) {
-            foreach (array_chunk(array_values(array_unique($needsGeocodeIds)), 200) as $chunk) {
+        if ($geocode && $needsGeocodeIds !== [] && microtime(true) < $deadline) {
+            foreach (array_chunk(array_values(array_unique($needsGeocodeIds)), 40) as $chunk) {
+                if (microtime(true) >= $deadline) {
+                    $stoppedEarly = true;
+                    break;
+                }
                 $geoResult = $this->geocodePropertyBatch(count($chunk), $chunk);
                 $geocoded += $geoResult['geocoded'];
             }
         }
 
-        return compact('imported', 'updated', 'geocoded');
+        if (! $stoppedEarly) {
+            Cache::forget($resumeKey);
+        }
+
+        return [
+            'imported' => $imported,
+            'updated' => $updated,
+            'unchanged' => $unchanged,
+            'geocoded' => $geocoded,
+            'stopped_early' => $stoppedEarly,
+            'resume' => $stoppedEarly ? Cache::get($resumeKey) : null,
+        ];
     }
 
     /**

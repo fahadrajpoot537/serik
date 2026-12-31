@@ -198,12 +198,21 @@ Artisan::command('serik:import-amp-gaps
     }
 })->purpose('Import every AMP Property ListingKey missing from local MySQL');
 
-Artisan::command('serik:sync-sold {--days=30 : Days of sold history to sync}', function () {
+Artisan::command('serik:sync-sold
+    {--days=30 : Days of sold history to sync}
+    {--max-runtime=240 : Stop cleanly after N seconds and resume next run}
+    {--geocode : Geocode newly imported rows missing coordinates}', function () {
+    @set_time_limit(0);
     $days = max(1, min(120, (int) $this->option('days')));
-    $this->info("Syncing sold/leased listings (last {$days} days)...");
+    $maxRuntime = max(30, min(1800, (int) $this->option('max-runtime')));
+    $this->info("Syncing sold/leased listings (last {$days} days, max {$maxRuntime}s)...");
 
     $controller = app(PropertyController::class);
-    $result = $controller->syncRecentSoldListings(Request::create('/', 'GET', ['days' => $days]));
+    $result = $controller->syncRecentSoldListings(Request::create('/', 'GET', [
+        'days' => $days,
+        'max_runtime' => $maxRuntime,
+        'geocode' => $this->option('geocode') ? 1 : 0,
+    ]));
     $body = json_decode($result->getContent(), true) ?: [];
 
     $this->line(json_encode($body, JSON_PRETTY_PRINT));

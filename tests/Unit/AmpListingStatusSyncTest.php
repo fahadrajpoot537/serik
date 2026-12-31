@@ -26,6 +26,10 @@ class AmpListingStatusSyncTest extends TestCase
         $this->assertStringContainsString('function syncStaleLocalListingStatuses', $api);
         $this->assertStringContainsString('serik:sync-stale-status', $schedule);
         $this->assertStringContainsString('serik:sync-sold', $schedule);
+        $this->assertStringContainsString("'--max-runtime' => 240", $schedule);
+        $console = file_get_contents(base_path('routes/console.php'));
+        $this->assertStringContainsString('@set_time_limit(0);', $console);
+        $this->assertStringContainsString('{--max-runtime=240 : Stop cleanly after N seconds and resume next run}', $console);
         $this->assertStringNotContainsString(
             "if (\$maxNew > 0 && count(\$newPropertyIds) >= \$maxNew) {\n                    \$stoppedEarly = true;\n                    break;",
             $api

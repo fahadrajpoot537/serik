@@ -206,6 +206,7 @@ $app = Application::configure(basePath: dirname(__DIR__))
 
         $schedule->call($dispatchLow('serik:sync-sold', [
             '--days' => 30,
+            '--max-runtime' => 240,
         ]))
             ->name('serik-sync-sold-dispatch')
             ->hourly()
