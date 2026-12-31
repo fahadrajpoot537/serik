@@ -116,12 +116,12 @@
   }
 
   function hydrateWith(city, lat, lng) {
-    if (section.dataset.hydrated === '1') return;
-    var ssr = (section.dataset.ssrCity || 'ontario').toLowerCase();
     var hasCoords = finiteCoord(lat) != null && finiteCoord(lng) != null;
-    var citySlug = slug(city);
-    if (!hasCoords && (!city || citySlug === ssr || citySlug === 'ontario')) return;
+    var citySlug = slug(city) || 'ontario';
+    var hydrateKey = citySlug + ':' + (hasCoords ? (String(lat) + ',' + String(lng)) : '');
+    if (section.dataset.hydrateKey === hydrateKey) return;
     section.dataset.hydrated = '1';
+    section.dataset.hydrateKey = hydrateKey;
     var url = section.dataset.hydrateUrl;
     var params = [];
     if (city && citySlug !== 'ontario') params.push('city=' + encodeURIComponent(citySlug));
@@ -129,16 +129,15 @@
       params.push('lat=' + encodeURIComponent(String(lat)));
       params.push('lng=' + encodeURIComponent(String(lng)));
     }
-    if (!params.length) {
-      section.dataset.hydrated = '0';
-      return;
+    if (params.length) {
+      url += (url.indexOf('?') >= 0 ? '&' : '?') + params.join('&');
     }
-    url += (url.indexOf('?') >= 0 ? '&' : '?') + params.join('&');
     fetch(url, { credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'text/html' } })
       .then(function (res) { return res.ok ? res.text() : ''; })
       .then(function (html) {
         if (!html) {
           section.dataset.hydrated = '0';
+          section.dataset.hydrateKey = '';
           return;
         }
         var wrap = document.createElement('div');
@@ -146,16 +145,20 @@
         var next = wrap.querySelector('.serik-hp-props');
         if (next && section.parentNode) {
           next.dataset.hydrated = '1';
+          next.dataset.hydrateKey = hydrateKey;
           section.replaceWith(next);
+          section = next;
           if (typeof window.serikInitWishlist === 'function') {
             window.serikInitWishlist();
           }
         } else {
           section.dataset.hydrated = '0';
+          section.dataset.hydrateKey = '';
         }
       })
       .catch(function () {
         section.dataset.hydrated = '0';
+        section.dataset.hydrateKey = '';
       });
   }
 
@@ -195,7 +198,6 @@
   }
 
   function hydrateFromCacheOnly() {
-    if (section.dataset.hydrated === '1') return true;
     try {
       var cached = window.SerikVisitorLocation && window.SerikVisitorLocation.getSessionLocation && window.SerikVisitorLocation.getSessionLocation();
       if (fromLocation(cached)) return true;
@@ -209,13 +211,11 @@
   }
 
   function hydrate(event) {
-    if (section.dataset.hydrated === '1') return;
     if (event && event.detail && fromLocation(event.detail)) return;
     if (hydrateFromCacheOnly()) return;
   }
 
   function hydrateWhenIdle() {
-    if (section.dataset.hydrated === '1') return;
     if (hydrateFromCacheOnly()) return;
     // API only after the section is near viewport AND the long idle window.
     if (window.SerikVisitorLocation && typeof window.SerikVisitorLocation.detectLocation === 'function') {
@@ -237,18 +237,21 @@
   function startHydratePipeline() {
     if (started) return;
     started = true;
+    // Cached homepage HTML can still show homes that leased after the page was stored.
+    // Refresh the sale grid from current DB/snapshot status, including Ontario.
+    hydrateWith('ontario');
     hydrateFromCacheOnly();
     if (typeof IntersectionObserver === 'undefined') {
-      setTimeout(hydrateWhenIdle, 10000);
+      setTimeout(hydrateWhenIdle, 1500);
       return;
     }
     var io = new IntersectionObserver(function (entries) {
       if (!entries.some(function (e) { return e.isIntersecting; })) return;
       io.disconnect();
       if (typeof window.requestIdleCallback === 'function') {
-        window.requestIdleCallback(hydrateWhenIdle, { timeout: 10000 });
+        window.requestIdleCallback(hydrateWhenIdle, { timeout: 1500 });
       } else {
-        setTimeout(hydrateWhenIdle, 10000);
+        setTimeout(hydrateWhenIdle, 1500);
       }
     }, { rootMargin: '200px 0px' });
     io.observe(section);
@@ -258,9 +261,9 @@
     window.addEventListener(evt, startHydratePipeline, { once: true, passive: true });
   });
   if (document.readyState === 'complete') {
-    setTimeout(startHydratePipeline, 10000);
+    setTimeout(startHydratePipeline, 0);
   } else {
-    window.addEventListener('load', function () { setTimeout(startHydratePipeline, 10000); }, { once: true });
+    window.addEventListener('load', function () { setTimeout(startHydratePipeline, 0); }, { once: true });
   }
 })();
 </script>

@@ -72,6 +72,8 @@ class HomepageLocationAndMapFilterTest extends TestCase
         $this->assertStringContainsString('data-hydrate-url', $style);
         $this->assertStringContainsString("params.push('lat='", $style);
         $this->assertStringContainsString('detectLocation', $style);
+        $this->assertStringContainsString("hydrateWith('ontario')", $style);
+        $this->assertStringNotContainsString("citySlug === 'ontario')) return;", $style);
 
         $detector = file_get_contents(base_path('platform/themes/homzen/assets/js/visitor-location.js'));
         $this->assertStringContainsString("serik:visitor-location", $detector);

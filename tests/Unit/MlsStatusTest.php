@@ -222,6 +222,8 @@ class MlsStatusTest extends TestCase
         $this->assertStringContainsString('overlayStoredStatus', $featured);
         $this->assertStringContainsString('isSoldHistory()', $featured);
         $this->assertStringContainsString('HomepageResponseCache::bump()', $observer);
+        $homepageCache = file_get_contents(base_path('app/Support/HomepageResponseCache.php'));
+        $this->assertStringContainsString('homepage_html_v62:', $homepageCache);
     }
 
     public function test_older_imports_cannot_overwrite_a_newer_status(): void
