@@ -5430,6 +5430,38 @@ class PropertyController extends BaseController
      * @param  array<int, string>  $statuses
      * @return array<int, string>
      */
+    /**
+     * @return list<string>
+     */
+    private function mapTransactionValues(?string $transaction): array
+    {
+        $transaction = trim((string) $transaction);
+        if ($transaction === '' || $transaction === 'null' || $transaction === 'all') {
+            return [];
+        }
+        if ($transaction === 'For Lease') {
+            return ['For Lease', 'For Sub-Lease'];
+        }
+        if ($transaction === 'For Sale') {
+            return ['For Sale'];
+        }
+
+        return [$transaction];
+    }
+
+    private function mapDisplayTransaction(?string $mlsStatus, ?string $transactionType): string
+    {
+        $mls = trim((string) $mlsStatus);
+        if (TrebPropertyHelper::isSoldHistoryMlsStatus($mls)) {
+            return $mls !== '' ? $mls : 'Sold';
+        }
+        if (in_array(trim((string) $transactionType), ['For Lease', 'For Sub-Lease'], true)) {
+            return 'For Lease';
+        }
+
+        return 'For Sale';
+    }
+
     private function coerceMapClosedStatusesForTransaction(array $statuses, ?string $transaction): array
     {
         if ($statuses === []) {
@@ -6939,8 +6971,8 @@ class PropertyController extends BaseController
             // v14: enforce DB MlsStatus against Active/Sold/Delisted filter so
             // stale Meili hits cannot leak Sold pins onto Active map (and vice versa).
             $meiliAuth = (auth('account')->check() || auth()->check()) ? '1' : '0';
-            // v15: For Lease + closed coerces MlsStatus to Leased* only.
-            $meiliCacheKey = 'map_meili_v17_' . md5(implode('|', [
+            // v18: category + transaction are both required (Active/For Sale never includes Sold or For Lease).
+            $meiliCacheKey = 'map_meili_v19_' . md5(implode('|', [
                 round($south, 4), round($north, 4), round($west, 4), round($east, 4),
                 $this->mapFilterSignature($request),
                 'a=' . $meiliAuth,
@@ -6967,8 +6999,8 @@ class PropertyController extends BaseController
             }
         }
 
-        // v30: For Lease + closed coerces MlsStatus to Leased* only.
-        $cacheKey = 'map_v32_' . md5(implode('|', [
+        // v33: category + transaction are both required (Active/For Sale never includes Sold or For Lease).
+        $cacheKey = 'map_v34_' . md5(implode('|', [
             round($south, 4), round($north, 4), round($west, 4), round($east, 4),
             $this->mapFilterSignature($request),
         ]));
@@ -6993,7 +7025,6 @@ class PropertyController extends BaseController
                     'BedroomsBelowGrade',
                     'square',
                     'broker',
-                    'image_val',
                     'ClosePrice',
                     'TransactionType',
                     'MlsStatus',
@@ -7091,13 +7122,12 @@ class PropertyController extends BaseController
                 && empty(array_diff($activeStatuses, $statuses))
                 && count(array_intersect($statuses, $activeStatuses)) === count($activeStatuses);
 
-            // --- Transaction (skip for sold/de-listed — MlsStatus is authoritative) ---
-            if (! empty($transaction) && $transaction !== 'null' && ! $isSoldOrDelistedFilter) {
-                if ($transaction === 'For Lease') {
-                    $query->whereIn('TransactionType', ['For Lease', 'For Sub-Lease']);
-                } else {
-                    $query->where('TransactionType', $transaction);
-                }
+            // Transaction stays on for every category. A leased home keeps
+            // TransactionType "For Lease" after it leases, and a sold home keeps
+            // "For Sale", so status alone is not enough.
+            $transactionValues = $this->mapTransactionValues(is_string($transaction) ? $transaction : null);
+            if ($transactionValues !== []) {
+                $query->whereIn('TransactionType', $transactionValues);
             }
 
             // --- Price ---
@@ -7163,14 +7193,15 @@ class PropertyController extends BaseController
             }
 
             if ($statuses !== []) {
-                $query->where(function ($statusQuery) use ($statuses, $isActiveFilter, $activeStatuses) {
+                $query->where(function ($statusQuery) use ($statuses, $isActiveFilter, $soldStatuses, $delistedStatuses) {
                     if ($isActiveFilter) {
-                        $statusQuery->whereIn('MlsStatus', $activeStatuses);
+                        $statusQuery->whereIn('MlsStatus', \App\Support\MlsStatus::activeQueryValues())
+                            ->whereNotIn('MlsStatus', array_merge($soldStatuses, $delistedStatuses));
                     } else {
                         $statusQuery->whereIn('MlsStatus', $statuses);
                     }
                 });
-            } elseif (! empty($transaction) && $transaction !== 'null' && ! $isSoldOrDelistedFilter) {
+            } elseif ($transactionValues !== []) {
                 $query->whereNotIn('MlsStatus', array_merge($soldStatuses, $delistedStatuses));
             }
 
@@ -7282,6 +7313,7 @@ class PropertyController extends BaseController
                                 'name' => 'Sold Listing',
                                 'external_id' => '',
                                 'transaction' => $property->MlsStatus,
+                                'transaction_type' => (string) ($property->TransactionType ?? ''),
                                 'mls_status' => $property->MlsStatus,
                                 'image' => 'https://serik.ca/storage/avatars/1.jpg',
                                 'price' => 0,
@@ -7312,9 +7344,8 @@ class PropertyController extends BaseController
                             'id' => $property->id,
                             'name' => $property->name,
                             'external_id' => $property->external_id,
-                            'transaction' => $property->MlsStatus === 'New'
-                                ? ($property->TransactionType === 'For Lease' ? 'For Lease' : 'For Sale')
-                                : $property->MlsStatus,
+                            'transaction' => $this->mapDisplayTransaction($property->MlsStatus, $property->TransactionType),
+                            'transaction_type' => (string) ($property->TransactionType ?? ''),
                             'mls_status' => $property->MlsStatus,
                             'price' => $property->price,
                             'ClosePrice' => $property->ClosePrice,
@@ -7421,11 +7452,12 @@ class PropertyController extends BaseController
             'min_bedrooms' => str_contains((string) $request->input('bedrooms'), '+') ? (int) $request->input('bedrooms') : 0,
             'min_bathrooms' => str_contains((string) $request->input('bathrooms'), '+') ? (int) $request->input('bathrooms') : 0,
         ];
-        if (! empty($transaction) && $transaction !== 'null' && ! $isSoldOrDelistedFilter) {
-            if ($transaction === 'For Lease') {
-                $opts['transactions'] = ['For Lease', 'For Sub-Lease'];
+        $transactionValues = $this->mapTransactionValues(is_string($transaction) ? $transaction : null);
+        if ($transactionValues !== []) {
+            if (count($transactionValues) > 1) {
+                $opts['transactions'] = $transactionValues;
             } else {
-                $opts['transaction'] = $transaction;
+                $opts['transaction'] = $transactionValues[0];
             }
         }
 
@@ -7538,9 +7570,8 @@ class PropertyController extends BaseController
                     'id' => $h['id'],
                     'name' => $name,
                     'external_id' => $h['external_id'] ?? '',
-                    'transaction' => $mls === 'New'
-                        ? (($h['transaction_type'] ?? '') === 'For Lease' ? 'For Lease' : 'For Sale')
-                        : $mls,
+                    'transaction' => $this->mapDisplayTransaction($mls, $h['transaction_type'] ?? null),
+                    'transaction_type' => (string) ($h['transaction_type'] ?? ''),
                     'mls_status' => $mls,
                     'status_date' => \App\Support\MlsStatus::publicDateString($mls, $h['expire_date'] ?? null),
                     'price' => $h['price'] ?? 0,
@@ -7608,15 +7639,24 @@ class PropertyController extends BaseController
                     $id = (int) ($feature['properties']['id'] ?? 0);
                     $row = $coordRows->get($id);
                     if (! $row) {
-                        $synced[] = $feature;
                         continue;
                     }
 
                     $dbMls = trim((string) ($row->MlsStatus ?? ''));
+                    $dbTx = trim((string) ($row->TransactionType ?? ''));
                     $isSoldHistory = TrebPropertyHelper::isSoldHistoryMlsStatus($dbMls);
+                    $activeRequested = $requestedStatuses !== []
+                        && empty(array_diff(['New', 'Price Change', 'Extension', 'Previous Status'], $requestedStatuses));
 
                     // Hard filter against live DB status (Meili can be stale).
-                    if ($requestedStatuses !== [] && $dbMls !== '' && ! in_array($dbMls, $requestedStatuses, true)) {
+                    if ($activeRequested) {
+                        if (! in_array($dbMls, \App\Support\MlsStatus::activeQueryValues(), true) || $isSoldHistory) {
+                            continue;
+                        }
+                    } elseif ($requestedStatuses !== [] && ($dbMls === '' || ! in_array($dbMls, $requestedStatuses, true))) {
+                        continue;
+                    }
+                    if ($transactionValues !== [] && ! in_array($dbTx, $transactionValues, true)) {
                         continue;
                     }
                     if ($excludeStatuses !== [] && $dbMls !== '' && in_array($dbMls, $excludeStatuses, true)) {
@@ -7651,11 +7691,10 @@ class PropertyController extends BaseController
                         $feature['properties']['url'] = (string) $slugMap[$id];
                     }
 
+                    $feature['properties']['transaction_type'] = $dbTx;
                     if ($dbMls !== '') {
                         $feature['properties']['mls_status'] = $dbMls;
-                        $feature['properties']['transaction'] = $dbMls === 'New'
-                            ? (((string) ($row->TransactionType ?? '') === 'For Lease') ? 'For Lease' : 'For Sale')
-                            : $dbMls;
+                        $feature['properties']['transaction'] = $this->mapDisplayTransaction($dbMls, $dbTx);
                         $feature['properties']['status_date'] = \App\Support\MlsStatus::publicDateString(
                             $dbMls,
                             $row->expire_date ?? null
@@ -7670,6 +7709,7 @@ class PropertyController extends BaseController
                             'name' => 'Sold Listing',
                             'external_id' => '',
                             'transaction' => $dbMls,
+                            'transaction_type' => $dbTx,
                             'mls_status' => $dbMls,
                             'image' => 'https://serik.ca/storage/avatars/1.jpg',
                             'price' => 0,
@@ -8120,12 +8160,14 @@ class PropertyController extends BaseController
         // Cached profiles return immediately. A cold StatCan fetch must not hold this
         // response open (it used to block the browser for up to ~90s).
         $cached = Cache::get($cacheKey);
+        $census = app(\App\Services\Census\CanadaCensusService::class);
         if (is_array($cached) && isset($cached['status']) && $cached['status'] !== \App\Services\Census\CanadaCensusService::STATUS_WARMING) {
             $ok = ($cached['status'] ?? null) === \App\Services\Census\CanadaCensusService::STATUS_OK;
-
-            return response()->json(array_merge([
-                'success' => $ok,
-            ], $cached), 200);
+            if (! $ok || $census->isCompleteCensusPayload($cached)) {
+                return response()->json(array_merge([
+                    'success' => $ok,
+                ], $cached), 200);
+            }
         }
 
         $property = Property::query()->find($propertyId);

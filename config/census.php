@@ -26,8 +26,8 @@ return [
         'da_layer' => env('STATCAN_DA_LAYER', 'all:12'),
         'ada_layer' => (int) env('STATCAN_ADA_LAYER', 10),
         'csd_layer' => (int) env('STATCAN_CSD_LAYER', 9),
-        // DF_DA is frequently unreachable (hangs 0 bytes); ADA/CSD SDMX dataflows remain healthy.
-        // Production still prefers DA when it responds; local skips DA to avoid artisan-serve stalls.
+        // DF_DA can hang with 0 bytes, and a healthy response often takes 12–17s.
+        // Prefer DA when it responds; ADA/CSD only if DA is unreachable.
         'profile_levels' => array_values(array_filter(array_map(
             'trim',
             explode(',', (string) env(

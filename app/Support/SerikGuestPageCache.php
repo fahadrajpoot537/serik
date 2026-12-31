@@ -16,7 +16,7 @@ final class SerikGuestPageCache
     /** Shorter TTL when property HTML was cached before census warmed. */
     public const TTL_PROPERTY_COLD_CENSUS = 60;
 
-    public const VERSION = 'v49';
+    public const VERSION = 'v52';
 
     /**
      * Exact path prefixes (no trailing slash) eligible for guest HTML cache.
@@ -162,13 +162,17 @@ final class SerikGuestPageCache
             return $html;
         }
 
+        if (! app(\App\Services\Census\CanadaCensusService::class)->isCompleteCensusPayload($payload)) {
+            return $html;
+        }
+
         $metrics = $payload['metrics'] ?? null;
         if (! is_array($metrics) || $metrics === []) {
             return $html;
         }
 
         $chartsPayload = $payload['charts'] ?? null;
-        $chartsComplete = is_array($chartsPayload) && count($chartsPayload) >= 3;
+        $chartsComplete = is_array($chartsPayload) && count($chartsPayload) >= 8;
 
         $cards = '';
         foreach ($metrics as $metric) {

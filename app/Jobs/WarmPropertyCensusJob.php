@@ -16,7 +16,7 @@ use Illuminate\Support\Facades\Log;
 use Throwable;
 
 /**
- * Pre-build census:property:{id}:v14 off the request path so the next page view SSR-paints metrics.
+ * Pre-build census:property:{id}:v18 off the request path so the next page view SSR-paints metrics.
  */
 class WarmPropertyCensusJob implements ShouldQueue, ShouldBeUniqueUntilProcessing
 {
@@ -30,7 +30,7 @@ class WarmPropertyCensusJob implements ShouldQueue, ShouldBeUniqueUntilProcessin
     /** @var list<int> */
     public array $backoff = [15, 60];
 
-    public int $timeout = 100;
+    public int $timeout = 120;
 
     public int $uniqueFor = 604800;
 

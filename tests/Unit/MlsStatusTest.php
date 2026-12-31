@@ -215,9 +215,11 @@ class MlsStatusTest extends TestCase
         $this->assertStringContainsString("'expire_date'", $observer);
         $this->assertStringContainsString('HomepageFeaturedCache::bump()', $observer);
         $this->assertStringContainsString('homepage_fragment_html_v6:', $fragment);
-        $this->assertStringContainsString('map_meili_v16_', $api);
-        $this->assertStringContainsString('map_v31_', $api);
+        $this->assertStringContainsString('map_meili_v19_', $api);
+        $this->assertStringContainsString('map_v34_', $api);
         $this->assertStringContainsString("'Cancelled', 'Canceled', 'Withdrawn'", $featured);
+        $this->assertStringContainsString('homepage_featured_props_v10:', $featured);
+        $this->assertStringContainsString('isSoldHistory()', $featured);
     }
 
     public function test_older_imports_cannot_overwrite_a_newer_status(): void

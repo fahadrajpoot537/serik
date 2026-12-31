@@ -5908,16 +5908,6 @@ function shouldUseIpMapCenter(urlCommunity) {
         return false;
     }
 
-    const path = window.location.pathname.toLowerCase().replace(/\/$/, '');
-    if (path !== '/map' && path !== '/on/map') {
-        return false;
-    }
-
-    const queryCity = getCityFromUrl().toLowerCase();
-    if (queryCity && queryCity !== 'ontario') {
-        return false;
-    }
-
     return true;
 }
 
@@ -6760,6 +6750,7 @@ async function showCityBoundary(cityName, fallbackCoords = null) {
     let mapLayersReady = false;
     let autoCenteringMap = false;
     let userHasMovedMap = false;
+    let mapLoadsByViewport = false;
     let moveTimer = null;
 
     let selectedTransaction = '';
@@ -7615,13 +7606,7 @@ const cityKey = normalizeCity(cityFromUrlRaw);
     source: 'properties',
     filter: ['has', 'point_count'],
     paint: {
-        'circle-color': [
-            'step',
-            ['get', 'point_count'],
-            '#ff5722',
-            10, '#ff5722',
-            50, '#e64a19'
-        ],
+        'circle-color': '#0255a1',
         'circle-radius': [
             'step',
             ['get', 'point_count'],
@@ -7886,9 +7871,8 @@ if (urlLocation) {
                 requestAnimationFrame(() => runInitialPropertyLoad());
             }
         }
-    } else {
-        // Always load viewport pins immediately. Visitor centering (below) will
-        // force-refresh after flyTo — never leave the map empty waiting on GPS.
+    } else if (!shouldUseIpMapCenter(urlCommunity)) {
+        // City/community pages with an explicit place still load the current view.
         requestAnimationFrame(() => runInitialPropertyLoad());
     }
 
@@ -7903,9 +7887,12 @@ if (urlLocation) {
         }
 
         if (shouldUseIpMapCenter(urlCommunity)) {
-            selectedCity = '';
-            cityFromUrl = '';
-            clearCityBoundaryLock();
+            mapLoadsByViewport = true;
+            const seed = fallbackCenterForPathCity() || { lat: 43.6532, lng: -79.3832 };
+            try {
+                map.jumpTo({ center: [seed.lng, seed.lat], zoom: 14 });
+            } catch (e) {}
+            runInitialPropertyLoad();
             centerOnVisitorAreaNoLock();
         } else if (resolvedCityLower === 'ontario') {
             centerOnVisitorAreaNoLock();
@@ -8796,6 +8783,10 @@ function resolveMapFlyZoom(detectedLocation) {
         ? detectedLocation.zoom
         : getZoomForDetectedLocation(detectedLocation);
 
+    if (detectedLocation?.source === 'ip' || detectedLocation?.source === 'fallback') {
+        return targetZoom;
+    }
+
     const currentZoom = map?.getZoom?.() ?? HS_MAP_DEFAULT_ZOOM;
 
     // Auto-centering must never zoom out after the map has already opened close-in.
@@ -8804,12 +8795,16 @@ function resolveMapFlyZoom(detectedLocation) {
 
 function flyMapToDetectedLocation(detectedLocation) {
     const triggerLoad = () => {
-        // Must use window.loadProperties — buildMapPropertiesRequest lives inside
-        // the map load closure and is not in scope here.
-        const loader = window.loadProperties;
-        if (typeof loader === 'function') {
-            loader({ fromInit: true, force: true });
-        }
+        const attempt = (tries) => {
+            if (window.HsMapFetchCoordinator && typeof window.buildMapPropertiesRequest === 'function' && window.hsMap) {
+                window.HsMapFetchCoordinator.executeLoad(window.buildMapPropertiesRequest, { fromInit: true, force: true });
+                return;
+            }
+            if (tries > 0) {
+                setTimeout(() => attempt(tries - 1), 300);
+            }
+        };
+        attempt(8);
     };
 
     if (!map || !detectedLocation || !Number.isFinite(detectedLocation.lat) || !Number.isFinite(detectedLocation.lng)) {
@@ -8817,7 +8812,7 @@ function flyMapToDetectedLocation(detectedLocation) {
         return;
     }
 
-    if (detectedLocation.city) {
+    if (detectedLocation.city && !detectedLocation.keepSeo) {
         seoCitySlug = slugify(detectedLocation.city);
     }
 
@@ -8891,11 +8886,23 @@ function applyOntarioDefaultLocation() {
 
 // Center the map on the visitor's detected area (IP/browser) and zoom in so
 // nearby properties are visible first, WITHOUT locking to a city polygon.
+function fallbackCenterForPathCity() {
+    const city = String((typeof pathFilters !== 'undefined' && pathFilters.city) || getCityFromUrl() || '').trim();
+    if (!city || city.toLowerCase() === 'ontario') {
+        return null;
+    }
+    const key = typeof normalizeCity === 'function' ? normalizeCity(city) : city.toLowerCase().replace(/\s+/g, '');
+    return (typeof cityCoordinatesNormalized !== 'undefined' && cityCoordinatesNormalized[key])
+        || (typeof cityCoordinates !== 'undefined' && (cityCoordinates[city] || cityCoordinates[key]))
+        || null;
+}
+
 async function centerOnVisitorAreaNoLock() {
+    mapLoadsByViewport = true;
     activeCityPolygon = null;
     activeCityGeometryType = null;
     selectedCity = '';
-    clearCityBoundaryLock();
+    clearCityBoundaryLock({ keepSeo: true });
 
     await ensureVisitorLocationReady();
 
@@ -8904,15 +8911,13 @@ async function centerOnVisitorAreaNoLock() {
         if (!loc || !Number.isFinite(loc.lat) || !Number.isFinite(loc.lng) || loc.source === 'default' || loc.source === 'unavailable') {
             return false;
         }
-        if (loc.city) {
-            seoCitySlug = slugify(loc.city);
-        }
         flyMapToDetectedLocation({
             lat: loc.lat,
             lng: loc.lng,
             city: loc.city || null,
             source: loc.source || 'ip',
-            zoom: loc.source === 'browser' ? HS_MAP_DEFAULT_ZOOM : HS_MAP_CITY_ZOOM,
+            keepSeo: true,
+            zoom: loc.source === 'browser' ? HS_MAP_DEFAULT_ZOOM : 14,
         });
         return true;
     };
@@ -8954,6 +8959,18 @@ async function centerOnVisitorAreaNoLock() {
         return;
     }
 
+    const cityFallback = fallbackCenterForPathCity();
+    if (cityFallback && Number.isFinite(cityFallback.lat) && Number.isFinite(cityFallback.lng)) {
+        flyMapToDetectedLocation({
+            lat: cityFallback.lat,
+            lng: cityFallback.lng,
+            source: 'fallback',
+            keepSeo: true,
+            zoom: 14,
+        });
+        return;
+    }
+
     applyOntarioDefaultLocation();
 }
 
@@ -8974,10 +8991,12 @@ function getVisitorCityFromCookie() {
     }
 }
 
-function clearCityBoundaryLock() {
+function clearCityBoundaryLock(options = {}) {
     selectedCity = '';
     cityFromUrl = '';
-    seoCitySlug = 'ontario';
+    if (!options.keepSeo) {
+        seoCitySlug = 'ontario';
+    }
     activeCityPolygon = null;
     activeCityGeometryType = null;
 
@@ -9508,19 +9527,68 @@ function mapMovedEnoughToRefetch() {
         return tx;
     }
 
+    function featureMatchesSelectedCategory(feature) {
+        const props = feature?.properties || {};
+        const mls = String(props.mls_status || '').trim();
+        const key = mls.toLowerCase();
+        const txType = String(props.transaction_type || '').trim();
+        const tx = String(props.transaction || '').trim();
+        const leaseTx = txType === 'For Lease' || txType === 'For Sub-Lease'
+            || tx === 'For Lease' || tx === 'For Sub-Lease';
+        const active = ['new', 'price change', 'extension', 'ext', 'previous status', 'active', 'active under contract'];
+        const sold = ['sold', 'sold conditional', 'sold conditional escape'];
+        const leased = ['leased', 'leased conditional'];
+        const delisted = (typeof serikMlsDelistedQuery === 'function' ? serikMlsDelistedQuery() : ['Expired', 'Terminated', 'Suspended', 'Cancelled', 'Canceled', 'Withdrawn'])
+            .map((s) => String(s).toLowerCase());
+        const isActive = active.indexOf(key) !== -1;
+        const isSold = sold.indexOf(key) !== -1 || key.indexOf('sold') === 0;
+        const isLeased = leased.indexOf(key) !== -1;
+        const isDelisted = delisted.indexOf(key) !== -1;
+
+        if (typeof isDelistedStatus === 'function' && isDelistedStatus()) {
+            if (!isDelisted) return false;
+            if (selectedTransaction === 'For Lease') return leaseTx;
+            if (selectedTransaction === 'For Sale') return txType === '' ? !leaseTx : txType === 'For Sale';
+            return true;
+        }
+        if (typeof isHistoryClosedStatus === 'function' && isHistoryClosedStatus()) {
+            if (selectedTransaction === 'For Lease') return isLeased;
+            return isSold && !isLeased;
+        }
+        if (!isActive || isSold || isLeased || isDelisted) return false;
+        if (selectedTransaction === 'For Lease') return leaseTx;
+        return !leaseTx;
+    }
+
+    function syncMapCategoryPaint() {
+        if (!map?.getLayer?.('clusters')) return;
+        let color = '#0255a1';
+        if (typeof isDelistedStatus === 'function' && isDelistedStatus()) {
+            color = '#6b7280';
+        } else if (typeof isHistoryClosedStatus === 'function' && isHistoryClosedStatus()) {
+            color = selectedTransaction === 'For Lease' ? '#2e7d32' : '#e65100';
+        } else if (selectedTransaction === 'For Lease') {
+            color = '#2e7d32';
+        }
+        map.setPaintProperty('clusters', 'circle-color', color);
+        if (map.getLayer('unclustered-exact-dot')) {
+            map.setPaintProperty('unclustered-exact-dot', 'circle-color', color);
+        }
+    }
+
     function buildMapPropertiesRequest(mapInstance) {
-        if (!userHasMovedMap && !selectedCity && cityFromUrl && cityFromUrl.toLowerCase() !== 'ontario') {
+        if (!mapLoadsByViewport && !userHasMovedMap && !selectedCity && cityFromUrl && cityFromUrl.toLowerCase() !== 'ontario') {
             selectedCity = cityFromUrl;
         }
 
         const selectedDate = getSelectedDate();
         const selectedDateSold = getSelectedDateSold();
         const effectiveSubtypes = getEffectiveSubtypes();
-        let apiCity = userHasMovedMap ? '' : selectedCity;
+        let apiCity = (mapLoadsByViewport || userHasMovedMap) ? '' : selectedCity;
         if (apiCity && apiCity.toLowerCase() === 'ontario') {
             apiCity = '';
         }
-        if (!apiCity && !userHasMovedMap && cityFromUrl && cityFromUrl.toLowerCase() !== 'ontario') {
+        if (!mapLoadsByViewport && !apiCity && !userHasMovedMap && cityFromUrl && cityFromUrl.toLowerCase() !== 'ontario') {
             apiCity = cityFromUrl;
         }
 
@@ -9568,6 +9636,7 @@ function mapMovedEnoughToRefetch() {
             key: fetchKey,
             postProcess(features) {
                 let out = filterFeaturesByWatchedPolygon(features);
+                out = out.filter(featureMatchesSelectedCategory);
                 const cityLocked = !userHasMovedMap
                     && ((selectedCity && selectedCity.toLowerCase() !== 'ontario')
                         || (cityFromUrl && cityFromUrl.toLowerCase() !== 'ontario'));
@@ -9586,6 +9655,9 @@ function mapMovedEnoughToRefetch() {
     function loadProperties(options = {}) {
         const fromMapMove = options.fromMapMove === true;
         const fromFilters = options.fromFilters === true;
+        if (typeof syncMapCategoryPaint === 'function') {
+            syncMapCategoryPaint();
+        }
 
         if (fromFilters) {
             if (window._hsClusterListActive || isClusterPanelOpen()) {

@@ -87,23 +87,42 @@ class HomepageFeaturedPropertiesAction
         $cityKey = $visitorCity ? strtolower((string) $visitorCity) : 'ontario';
         $geoKey = round($lat, 2) . ':' . round($lng, 2);
         $version = HomepageFeaturedCache::version();
-        $cacheKey = "homepage_featured_props_v9:{$version}:{$cityKey}:{$geoKey}:{$limit}";
+        $cacheKey = "homepage_featured_props_v10:{$version}:{$cityKey}:{$geoKey}:{$limit}";
 
         try {
-            return \App\Support\SerikCache::remember($cacheKey, self::cacheTtl(), function () use ($limit, $visitorCity, $lat, $lng, $location) {
+            // Cache listing IDs only. MlsStatus can change from For Lease to Leased
+            // after the ID list is stored, so cards must be hydrated from the database.
+            $cached = \App\Support\SerikCache::remember($cacheKey, self::cacheTtl(), function () use ($limit, $visitorCity, $lat, $lng, $location) {
                 $idPayload = $this->resolveIds($limit, $visitorCity, $lat, $lng);
 
                 return [
-                    'propertiesForSale' => $this->onlyForSaleOrLeased(
-                        $this->hydrate($idPayload['sale'] ?? [], $limit * 4),
-                        $limit
-                    ),
-                    'propertiesSold' => $this->hydrate($idPayload['sold'] ?? [], $limit),
+                    'sale' => $idPayload['sale'] ?? [],
+                    'sold' => $idPayload['sold'] ?? [],
                     'visitorCity' => $visitorCity,
                     'locationLabel' => $location->publicLabel(),
                     'locationSource' => $location->source,
                 ];
             });
+
+            $hydratedSale = $this->hydrate($cached['sale'] ?? [], $limit * 4);
+            $sale = $this->onlyForSaleOrLeased($hydratedSale, $limit);
+
+            // Cached IDs can include homes that leased after the list was stored.
+            if ($sale->count() < $limit && $hydratedSale->count() > $sale->count()) {
+                $fresh = $this->resolveIds($limit, $visitorCity, $lat, $lng);
+                $sale = $this->onlyForSaleOrLeased(
+                    $this->hydrate($fresh['sale'] ?? [], $limit * 4),
+                    $limit
+                );
+            }
+
+            return [
+                'propertiesForSale' => $sale,
+                'propertiesSold' => $this->hydrate($cached['sold'] ?? [], $limit),
+                'visitorCity' => $cached['visitorCity'] ?? $visitorCity,
+                'locationLabel' => $cached['locationLabel'] ?? $location->publicLabel(),
+                'locationSource' => $cached['locationSource'] ?? $location->source,
+            ];
         } catch (Throwable $e) {
             $this->safeLog('error', '[homepage-featured] FAILED: '.$e->getMessage());
 
@@ -304,6 +323,10 @@ class HomepageFeaturedPropertiesAction
     {
         return $properties
             ->filter(function (Property $property): bool {
+                if ($property->isSoldHistory()) {
+                    return false;
+                }
+
                 $status = trim((string) $property->MlsStatus);
                 if (in_array($status, self::SALE_SECTION_EXCLUDED, true)) {
                     return false;

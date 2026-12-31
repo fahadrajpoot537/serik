@@ -150,10 +150,21 @@
     } catch (\Throwable $e) {
         $censusBootstrap = null;
     }
-    $censusHasMetrics = is_array($censusBootstrap) && ! empty($censusBootstrap['metrics']);
+    $censusHasMetrics = false;
+    if (is_array($censusBootstrap)) {
+        foreach (($censusBootstrap['metrics'] ?? []) as $censusMetric) {
+            if (is_array($censusMetric) && ($censusMetric['key'] ?? '') === 'population_2021' && ! empty($censusMetric['available'])) {
+                $censusHasMetrics = true;
+                break;
+            }
+        }
+    }
+    if (! $censusHasMetrics) {
+        $censusBootstrap = null;
+    }
     $censusChartsOk = $censusHasMetrics
         && is_array($censusBootstrap['charts'] ?? null)
-        && count($censusBootstrap['charts']) >= 3;
+        && count($censusBootstrap['charts']) >= 8;
     // Complete only when chart tabs exist; metrics-only still paints cards + client refetch.
     $censusHasBootstrap = $censusChartsOk;
     $censusPropertyId = (int) $model->getKey();
@@ -512,6 +523,17 @@
             return true;
         }
         if (data.status === 'ok' || data.success === true || (data.metrics && data.metrics.length)) {
+            var metrics = Array.isArray(data.metrics) ? data.metrics : [];
+            var hasPopulation = metrics.some(function (m) {
+                return m && m.key === 'population_2021' && m.available;
+            });
+            if (!hasPopulation) {
+                return false;
+            }
+            var charts = Array.isArray(data.charts) ? data.charts : [];
+            if (charts.length < 8) {
+                return false;
+            }
             var payload = data;
             if (data.success == null) {
                 payload = Object.assign({ success: true }, data);
@@ -564,7 +586,7 @@
                 }
                 if (res.json.status === 'warming') {
                     // Keep the loading line. Charts and metrics render when the cache is ready.
-                    if (censusPolls++ < 90) {
+                    if (censusPolls++ < 250) {
                         window.setTimeout(function () { loadCensus(true); }, 400);
                         return;
                     }
@@ -572,6 +594,10 @@
                     return;
                 }
                 if (!applyCensusPayload(res.json)) {
+                    if (censusPolls++ < 250) {
+                        window.setTimeout(function () { loadCensus(true); }, 400);
+                        return;
+                    }
                     renderError('Census data temporarily unavailable.');
                 }
             })
@@ -594,7 +620,7 @@
     if (bootData && applyCensusPayload(bootData)) {
         var bootCharts = Array.isArray(bootData.charts) ? bootData.charts : [];
         // Metrics-only bootstrap must still hit the API so Age/Education tabs appear.
-        if (bootCharts.length >= 3) {
+        if (bootCharts.length >= 8) {
             window.__serikCensusStarted = true;
             return;
         }

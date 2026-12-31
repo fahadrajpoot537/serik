@@ -23,7 +23,7 @@ class CanadaCensusService
 
     public const STATUS_WARMING = 'warming';
 
-    public const PROPERTY_CACHE_VERSION = 'v15';
+    public const PROPERTY_CACHE_VERSION = 'v18';
 
     public static function propertyCacheKey(int $propertyId): string
     {
@@ -48,7 +48,7 @@ class CanadaCensusService
         $cacheKey = self::propertyCacheKey($propertyId);
 
         $cached = Cache::get($cacheKey);
-        if (is_array($cached) && isset($cached['status'])) {
+        if ($this->isUsableCachedPayload($cached)) {
             return $cached;
         }
 
@@ -61,15 +61,30 @@ class CanadaCensusService
         try {
             $payload = $lock->block(app()->environment('local') ? 5 : 75, function () use ($cacheKey, $ttl, $property) {
                 $again = Cache::get($cacheKey);
-                if (is_array($again) && isset($again['status'])) {
+                if ($this->isUsableCachedPayload($again)) {
                     return $again;
                 }
 
                 $computed = $this->computeForProperty($property);
                 $status = $computed['status'] ?? null;
-                if ($status === self::STATUS_OK) {
-                    // Full TTL only when chart tabs exist; metrics-only expires fast.
-                    Cache::put($cacheKey, $computed, $this->cacheTtlForPayload($computed, $ttl));
+                if ($status === self::STATUS_OK && $this->payloadHasCoreMetrics($computed) && $this->payloadHasCharts($computed)) {
+                    Cache::put($cacheKey, $computed, $ttl);
+                } elseif ($status === self::STATUS_OK && $this->payloadHasCoreMetrics($computed)) {
+                    // Cards without chart tabs are incomplete. Keep a short copy for
+                    // diagnostics, but do not treat it as a finished neighbourhood profile.
+                    Log::warning('census.property.charts_missing', [
+                        'property_id' => (int) $property->getKey(),
+                        'charts' => is_array($computed['charts'] ?? null) ? count($computed['charts']) : 0,
+                    ]);
+                    Cache::put($cacheKey, $computed, 180);
+                } elseif ($status === self::STATUS_OK) {
+                    Log::warning('census.property.metrics_missing', [
+                        'property_id' => (int) $property->getKey(),
+                    ]);
+                    $computed = $this->errorPayload(self::STATUS_CENSUS_UNAVAILABLE, [
+                        'property_id' => (int) $property->getKey(),
+                        'message' => 'Census data temporarily unavailable.',
+                    ]);
                 } elseif (in_array($status, [self::STATUS_MISSING_ADDRESS, self::STATUS_GEOCODE_UNAVAILABLE], true)) {
                     // Permanent for this listing. A StatCan timeout is not cached, so the next view retries.
                     Cache::put($cacheKey, $computed, 3600);
@@ -80,7 +95,7 @@ class CanadaCensusService
         } catch (LockTimeoutException $e) {
             // Another request already holds the StatCan fetch. Do not start a second one.
             $again = Cache::get($cacheKey);
-            if (is_array($again) && isset($again['status'])) {
+            if ($this->isUsableCachedPayload($again)) {
                 return $again;
             }
 
@@ -97,7 +112,7 @@ class CanadaCensusService
             ]);
 
             $again = Cache::get($cacheKey);
-            if (is_array($again) && isset($again['status'])) {
+            if ($this->isUsableCachedPayload($again)) {
                 return $again;
             }
 
@@ -136,6 +151,92 @@ class CanadaCensusService
         }
 
         return $ttl;
+    }
+
+    /**
+     * @param  mixed  $cached
+     */
+    protected function isUsableCachedPayload(mixed $cached): bool
+    {
+        if (! is_array($cached) || ! isset($cached['status'])) {
+            return false;
+        }
+
+        if (($cached['status'] ?? null) !== self::STATUS_OK) {
+            return true;
+        }
+
+        return $this->payloadHasCoreMetrics($cached) && $this->payloadHasCharts($cached);
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    protected function payloadHasCoreMetrics(array $payload): bool
+    {
+        foreach (($payload['metrics'] ?? []) as $metric) {
+            if (! is_array($metric)) {
+                continue;
+            }
+            if (($metric['key'] ?? '') === 'population_2021' && ! empty($metric['available'])) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param  array<string, float|int|string|null>  $values
+     */
+    protected function profileHasCoreMetrics(array $values): bool
+    {
+        return $this->num($values, (string) (config('census.characteristics.population_2021') ?? '1')) !== null;
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    protected function payloadHasCharts(array $payload): bool
+    {
+        $charts = $payload['charts'] ?? null;
+        $expected = count(config('census.charts', []));
+        $need = max(8, (int) floor(max(1, $expected) * 0.8));
+
+        return is_array($charts) && count($charts) >= $need;
+    }
+
+    /**
+     * @param  array<string, float|int|string|null>  $values
+     */
+    protected function profileHasChartCoverage(array $values): bool
+    {
+        $groups = $this->collectChartIdGroups();
+        if ($groups === []) {
+            return true;
+        }
+
+        $hit = 0;
+        foreach ($groups as $group) {
+            foreach ($group as $id) {
+                if ($this->num($values, (string) $id) !== null) {
+                    $hit++;
+                    break;
+                }
+            }
+        }
+
+        $need = max(8, (int) floor(count($groups) * 0.8));
+
+        return $hit >= $need;
+    }
+
+    public function isCompleteCensusPayload(mixed $payload): bool
+    {
+        return is_array($payload)
+            && ($payload['status'] ?? null) === self::STATUS_OK
+            && $this->payloadHasCoreMetrics($payload)
+            && $this->payloadHasCharts($payload);
     }
 
     /**
@@ -205,7 +306,8 @@ class CanadaCensusService
 
     /**
      * Try SDMX profile dataflows in configured order (DA → ADA → CSD).
-     * DF_DA often hangs with 0 bytes from some networks; ADA/CSD stay reachable.
+     * DF_DA can hang with 0 bytes; a healthy DA response often takes 12–17s.
+     * ADA/CSD stay as fallback when DA is unreachable.
      *
      * @param  array{dauid: string, dguid: string, pruid: string}|null  $daGeo
      * @return array{profile: array{values: array}, dguid: string, level: string, geo_id: string, pruid: string}|null
@@ -789,21 +891,24 @@ class CanadaCensusService
             return null;
         }
 
-        $cacheKey = 'census:dguid:' . $dguid . ':v12';
+        $cacheKey = 'census:dguid:' . $dguid . ':v14';
         $cached = Cache::get($cacheKey);
-        if (is_array($cached) && isset($cached['values'])) {
+        if (is_array($cached) && isset($cached['values']) && $this->profileHasCoreMetrics($cached['values']) && $this->profileHasChartCoverage($cached['values'])) {
             return $cached;
         }
 
         $profile = $this->getCensusProfile($dguid, $profileBaseUrl, $level);
-        if ($profile === null) {
+        if ($profile === null || ! $this->profileHasCoreMetrics($profile['values'] ?? [])) {
             // Brief negative cache — avoids hammering StatCan / max_execution FatalErrors.
             Cache::put($cacheKey . ':miss', 1, 90);
 
             return null;
         }
 
-        Cache::put($cacheKey, $profile, max(3600, (int) config('census.cache_ttl', 2592000)));
+        $ttl = $this->profileHasChartCoverage($profile['values'] ?? [])
+            ? max(3600, (int) config('census.cache_ttl', 2592000))
+            : 180;
+        Cache::put($cacheKey, $profile, $ttl);
 
         return $profile;
     }
@@ -820,7 +925,7 @@ class CanadaCensusService
             return null;
         }
 
-        if (Cache::get('census:dguid:' . $dguid . ':v12:miss')) {
+        if (Cache::get('census:dguid:' . $dguid . ':v14:miss')) {
             return null;
         }
 
@@ -860,14 +965,16 @@ class CanadaCensusService
         // Prefer DA when it responds, but never burn the whole HTTP budget on it —
         // live IIS often 500s around ~95–100s (Bancroft cold DA) before ADA can run.
         // Metrics-first chunks still paint cards; keep enough budget for Age/Education tabs.
-        // DF_DA often hangs. Give it one short try, then ADA/CSD still have time to finish.
+        // A healthy DF_DA chunk often takes 12–17s. An 8s cap treated that as failure
+        // and fell back to ADA, which is a larger area than the neighbourhood.
         $preferred = $level === 'da'
-            ? (app()->environment('local') ? 12.0 : 10.0)
+            ? (app()->environment('local') ? 62.0 : 56.0)
             : (app()->environment('local') ? 55.0 : 50.0);
         $budgetSeconds = $this->secondsUntilDeadline($preferred);
-        $chunkSize = $level === 'da' ? 16 : 70;
+        $chunkSize = $level === 'da' ? 40 : 70;
         $consecutiveFails = 0;
-        $maxFails = $level === 'da' ? 1 : 2;
+        // DA can flake on the first StatCan wave. One retry still leaves time for ADA.
+        $maxFails = 2;
         $metricChunkCount = $metricIds !== [] ? 1 : 0;
         if ($metricIds !== [] && count($metricIds) > $chunkSize) {
             $metricChunkCount = (int) ceil(count($metricIds) / $chunkSize);
@@ -907,75 +1014,145 @@ class CanadaCensusService
             $chunks[] = $current;
         }
 
-        // One wave of parallel SDMX calls. Sequential chunks used to add a full
-        // StatCan round-trip per chart, so the page sat on "loading" for a minute.
-        foreach (array_chunk($chunks, 6) as $wave) {
-            $elapsed = microtime(true) - $started;
-            if ($elapsed >= $budgetSeconds || $this->secondsUntilDeadline(1) <= 0.5) {
+        $metricIdSet = array_fill_keys($metricIds, true);
+        $metricChunks = [];
+        $chartChunks = [];
+        foreach ($chunks as $chunk) {
+            $touchesMetric = false;
+            foreach ($chunk as $id) {
+                if (isset($metricIdSet[(string) $id])) {
+                    $touchesMetric = true;
+                    break;
+                }
+            }
+            if ($touchesMetric) {
+                $metricChunks[] = $chunk;
+            } else {
+                $chartChunks[] = $chunk;
+            }
+        }
+
+        $mergeCounts = function (?array $part) use (&$values): bool {
+            if (! is_array($part) || (($part['counts'] ?? []) === [] && ($part['rates'] ?? []) === [])) {
+                return false;
+            }
+            foreach (($part['counts'] ?? []) as $id => $val) {
+                if (! array_key_exists($id, $values) || $values[$id] === null || $values[$id] === '') {
+                    $values[$id] = $val;
+                }
+            }
+
+            return true;
+        };
+
+        // Summary cards first, one StatCan call at a time. A 6-wide DA wave
+        // often returns HTTP 0 for the metric chunk and leaves every card as N/A.
+        foreach ($metricChunks as $metricChunk) {
+            for ($attempt = 1; $attempt <= 3; $attempt++) {
+                $remaining = min(
+                    $budgetSeconds - (microtime(true) - $started),
+                    $this->secondsUntilDeadline(99)
+                );
+                if ($remaining < 8.0) {
+                    break 2;
+                }
+                $part = $this->fetchProfileChunk($dguid, $metricChunk, $remaining, $base, $level, false);
+                if ($mergeCounts($part) && $this->profileHasCoreMetrics($values)) {
+                    $chunksCompleted++;
+                    break;
+                }
+            }
+        }
+
+        if (! $this->profileHasCoreMetrics($values)) {
+            Log::warning('census.profile.metrics_missing', [
+                'dguid' => $dguid,
+                'level' => $level,
+                'have' => count($values),
+            ]);
+
+            return null;
+        }
+
+        // Cards are in. Spend the rest of the request window on chart tabs.
+        // The earlier DA cap exists so ADA can still run when metrics fail; once
+        // DA metrics landed, stopping at that cap left Age/Income tabs empty.
+        $chartBudgetSeconds = $this->secondsUntilDeadline(app()->environment('local') ? 90.0 : 78.0);
+        $chartStarted = microtime(true);
+        $failedChartChunks = [];
+        foreach (array_chunk($chartChunks, 2) as $wave) {
+            $elapsed = microtime(true) - $chartStarted;
+            if ($elapsed >= $chartBudgetSeconds || $this->secondsUntilDeadline(1) <= 0.5) {
                 Log::warning('census.profile.budget_stop', [
                     'dguid' => $dguid,
                     'level' => $level,
-                    'elapsed' => round($elapsed, 2),
+                    'elapsed' => round(microtime(true) - $started, 2),
                     'have' => count($values),
                 ]);
                 break;
             }
 
-            if ($chunksCompleted >= $metricChunkCount && $values !== []) {
-                $left = min(
-                    $budgetSeconds - $elapsed,
-                    $this->secondsUntilDeadline(99)
-                );
-                if ($left < 2.0) {
-                    Log::info('census.profile.metrics_only_early_exit', [
-                        'dguid' => $dguid,
-                        'level' => $level,
-                        'elapsed' => round($elapsed, 2),
-                        'have' => count($values),
-                    ]);
-                    break;
-                }
-            }
-
             $remaining = min(
-                $budgetSeconds - (microtime(true) - $started),
+                $chartBudgetSeconds - (microtime(true) - $chartStarted),
                 $this->secondsUntilDeadline(99)
             );
             $parts = $this->fetchProfileChunksParallel($dguid, $wave, $remaining, $base, $level, false);
-            $waveFailed = 0;
-            foreach ($parts as $part) {
-                if (! is_array($part) || (($part['counts'] ?? []) === [] && ($part['rates'] ?? []) === [])) {
-                    $waveFailed++;
-
+            foreach ($parts as $index => $part) {
+                if ($mergeCounts(is_array($part) ? $part : null)) {
+                    $chunksCompleted++;
                     continue;
                 }
-
-                $chunksCompleted++;
-                foreach (($part['counts'] ?? []) as $id => $val) {
-                    if (! array_key_exists($id, $values) || $values[$id] === null || $values[$id] === '') {
-                        $values[$id] = $val;
-                    }
+                if (isset($wave[$index])) {
+                    $failedChartChunks[] = $wave[$index];
                 }
             }
+        }
 
-            if ($waveFailed > 0 && $values === []) {
-                $consecutiveFails += $waveFailed;
-                if ($consecutiveFails >= $maxFails || $level === 'da') {
-                    Log::warning('census.profile.abort_after_fails', [
-                        'dguid' => $dguid,
-                        'level' => $level,
-                    ]);
+        // Sequential retry: a 2-wide wave can still drop a chunk with HTTP 0.
+        foreach ($failedChartChunks as $failedChunk) {
+            $retryRemaining = min(
+                $chartBudgetSeconds - (microtime(true) - $chartStarted),
+                $this->secondsUntilDeadline(99)
+            );
+            if ($retryRemaining < 8.0) {
+                break;
+            }
+            $retry = $this->fetchProfileChunk($dguid, $failedChunk, $retryRemaining, $base, $level, false);
+            if ($mergeCounts($retry)) {
+                $chunksCompleted++;
+            }
+        }
+
+        if (! $this->profileHasChartCoverage($values)) {
+            foreach ($chartChunks as $chartChunk) {
+                $missing = false;
+                foreach ($chartChunk as $id) {
+                    if ($this->num($values, (string) $id) === null) {
+                        $missing = true;
+                        break;
+                    }
+                }
+                if (! $missing) {
+                    continue;
+                }
+                $retryRemaining = min(
+                    $chartBudgetSeconds - (microtime(true) - $chartStarted),
+                    $this->secondsUntilDeadline(99)
+                );
+                if ($retryRemaining < 8.0) {
                     break;
                 }
-            } else {
-                $consecutiveFails = 0;
+                $retry = $this->fetchProfileChunk($dguid, $chartChunk, $retryRemaining, $base, $level, false);
+                if ($mergeCounts($retry)) {
+                    $chunksCompleted++;
+                }
             }
         }
 
         // Small rates-only pass for religion (HouseSigma-compatible %) if time remains.
         $religionIds = ['1935', '1936', '1937', '1953', '1954', '1955', '1956', '1957', '1958', '1959'];
         $remaining = min(
-            $budgetSeconds - (microtime(true) - $started),
+            $chartBudgetSeconds - (microtime(true) - $chartStarted),
             $this->secondsUntilDeadline(99)
         );
         if ($remaining >= 8 && $values !== []) {
@@ -1041,11 +1218,11 @@ class CanadaCensusService
         $statKey = $withRates ? '1+2' : '1';
         $configured = (int) config('census.statcan.timeout', 45);
         $timeout = $level === 'da'
-            ? 8
+            ? 26
             : (app()->environment('local')
                 ? max(14, min(26, $configured > 0 ? $configured : 26))
                 : max(14, min(28, $configured > 0 ? $configured : 28)));
-        $timeout = max($level === 'da' ? 4 : 3, min($timeout, (int) floor($remainingBudget)));
+        $timeout = max($level === 'da' ? 8 : 3, min($timeout, (int) floor($remainingBudget)));
         $timeout = max(3, min($timeout, (int) floor($this->secondsUntilDeadline((float) $timeout))));
         $connectTimeout = app()->environment('local') ? 4 : 8;
         $verify = app()->environment('local')
@@ -1099,6 +1276,15 @@ class CanadaCensusService
                     $parsed = $this->extractCharacteristicValues($json);
                 }
             }
+            if ($parsed === null) {
+                $err = curl_error($ch);
+                Log::warning('census.profile.chunk_failed', [
+                    'dguid' => $dguid,
+                    'level' => $level,
+                    'error' => $err !== '' ? $err : ('HTTP ' . $code),
+                    'chars' => isset($chunks[$index]) && is_array($chunks[$index]) ? count($chunks[$index]) : 0,
+                ]);
+            }
             $results[$index] = $parsed;
             curl_multi_remove_handle($multi, $ch);
             curl_close($ch);
@@ -1129,13 +1315,14 @@ class CanadaCensusService
         $url = $base . '/A5.' . $dguid . '.1.' . $charKey . '.' . $statKey;
         $configured = (int) config('census.statcan.timeout', 45);
         // Cap DA chunk waits so a dead SDMX socket fails over to ADA before proxy 500.
+        // 26s covers a normal DF_DA response; a 0-byte hang still falls through to ADA.
         $timeout = $level === 'da'
-            ? 8
+            ? 26
             : (app()->environment('local')
                 ? max(14, min(26, $configured > 0 ? $configured : 26))
                 : max(14, min(28, $configured > 0 ? $configured : 28)));
         if ($remainingBudget !== null) {
-            $timeout = max($level === 'da' ? 4 : 3, min($timeout, (int) floor($remainingBudget)));
+            $timeout = max($level === 'da' ? 8 : 3, min($timeout, (int) floor($remainingBudget)));
         }
         $timeout = max(3, min($timeout, (int) floor($this->secondsUntilDeadline((float) $timeout))));
         $connectTimeout = app()->environment('local') ? 4 : 8;

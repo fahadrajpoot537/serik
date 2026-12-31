@@ -37,10 +37,16 @@ class HomepageLocationAndMapFilterTest extends TestCase
     public function test_map_reads_canonical_transaction_query_parameter(): void
     {
         $map = file_get_contents(base_path('platform/themes/homzen/partials/shortcodes/hero-banner/styles/style-4.blade.php'));
+        $api = file_get_contents(base_path('platform/plugins/real-estate/src/Http/Controllers/API/PropertyController.php'));
+        $this->assertStringContainsString('mapTransactionValues', $api);
+        $this->assertStringContainsString('map_meili_v19_', $api);
+        $this->assertStringContainsString('transaction_type', $api);
 
         $this->assertStringContainsString("urlParams.get('transaction')", $map);
         $this->assertStringContainsString("decodedTransaction === 'For Lease'", $map);
         $this->assertStringContainsString('shouldUseIpMapCenter', $map);
+        $this->assertStringContainsString('mapLoadsByViewport', $map);
+        $this->assertStringContainsString('featureMatchesSelectedCategory', $map);
         $this->assertStringContainsString('userHasMovedMap', $map);
         $this->assertStringContainsString("mActive.textContent = selectedTransaction === 'For Lease' ? 'For Lease' : 'For Sale'", $map);
     }

@@ -15,8 +15,8 @@ class WarmPropertyCensusCommand extends Command
 
     public function handle(CanadaCensusService $census): int
     {
-        @set_time_limit(120);
-        @ini_set('max_execution_time', '120');
+        @set_time_limit(150);
+        @ini_set('max_execution_time', '150');
 
         $propertyId = (int) $this->argument('propertyId');
         if ($propertyId < 1) {
