@@ -10,10 +10,11 @@ class PropertyDetailPayloadService
     public function build(Property $property, bool $isIframe): array
     {
         $listingKey = (string) ($property->external_id ?? '');
+        \App\Support\AmpListingStatusSync::overlayCachedStatus($property);
         $isAuthenticated = auth('account')->check() || auth()->check();
         $isLocked = $property->isSoldHistory() && ! $isAuthenticated;
 
-        $cacheKey = 'serik_property_detail_payload_v5_' . $property->getKey() . '_' . ($isAuthenticated ? 'auth' : 'guest') . '_' . ($isIframe ? 'iframe' : 'full');
+        $cacheKey = 'serik_property_detail_payload_v6_' . $property->getKey() . '_' . ($isAuthenticated ? 'auth' : 'guest') . '_' . ($isIframe ? 'iframe' : 'full');
 
         return \App\Support\SerikCache::remember(
             $cacheKey,

@@ -211,6 +211,16 @@ Artisan::command('serik:sync-sold {--days=30 : Days of sold history to sync}', f
     $this->info('Done.');
 })->purpose('Sync recent sold & leased listings from AMP and geocode them');
 
+Artisan::command('serik:sync-stale-status {--limit=80 : Active local listings to re-check against TREB}', function () {
+    $limit = max(1, min(200, (int) $this->option('limit')));
+    $this->info("Re-checking {$limit} local active listings against TREB status...");
+
+    $controller = app(PropertyController::class);
+    $result = $controller->syncStaleLocalListingStatuses($limit);
+    $this->line(json_encode($result, JSON_PRETTY_PRINT));
+    $this->info('Done.');
+})->purpose('Repair stale local MLS statuses from TREB without inventing missing listings');
+
 Artisan::command('serik:geocode {--rounds=5 : Max geocode batches} {--listing= : Geocode a single MLS/external id}', function () {
     $controller = app(PropertyController::class);
     $rounds = max(1, min(20, (int) $this->option('rounds')));

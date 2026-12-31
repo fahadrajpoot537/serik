@@ -188,6 +188,7 @@ return [
         'fix_slugs_limit' => (int) env('SERIK_FIX_SLUGS_LIMIT', 1000),
         'geocode_borrow_limit' => (int) env('SERIK_GEOCODE_BORROW_LIMIT', 100),
         'image_backfill_limit' => (int) env('SERIK_IMAGE_BACKFILL_LIMIT', 50),
+        'stale_status_limit' => (int) env('SERIK_STALE_STATUS_LIMIT', 80),
         // Homepage warm: keys-only skips full HTTP render when HTML cache is fresh.
         'warm_homepage_keys_only' => filter_var(env('SERIK_WARM_HOMEPAGE_KEYS_ONLY', true), FILTER_VALIDATE_BOOLEAN),
         // Platform schedules these. Default off so a 1-minute task cannot delete

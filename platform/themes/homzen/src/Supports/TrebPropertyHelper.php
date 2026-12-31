@@ -4767,6 +4767,64 @@ class TrebPropertyHelper
         return null;
     }
 
+    /**
+     * Bounded AMP lookup for known ListingKeys. Used by stale-status repair.
+     *
+     * @param  list<string>  $listingKeys
+     * @return array<string, array<string, mixed>>
+     */
+    public static function fetchAmpPropertiesByKeys(array $listingKeys): array
+    {
+        $keys = [];
+        foreach ($listingKeys as $listingKey) {
+            $listingKey = strtoupper(trim((string) $listingKey));
+            if ($listingKey !== '' && preg_match('/^[A-Z]{1,2}\d{5,}$/', $listingKey)) {
+                $keys[$listingKey] = $listingKey;
+            }
+        }
+        $keys = array_values($keys);
+
+        if ($keys === [] || ! self::canFetchRemoteAmp()) {
+            return [];
+        }
+
+        $quoted = implode(',', array_map(
+            static fn (string $key): string => "'" . str_replace("'", "''", $key) . "'",
+            $keys
+        ));
+        $filter = rawurlencode('ListingKey in (' . $quoted . ')');
+        $select = rawurlencode(self::propertyDetailSelectFields());
+        $url = 'https://query.ampre.ca/odata/Property?$filter=' . $filter
+            . '&$top=' . count($keys)
+            . '&$select=' . $select;
+
+        $response = self::ampRequest($url, 30, 2, 'fetchAmpPropertiesByKeys', $keys[0], 'all');
+        if (! $response['ok'] && self::isAmpSelectFieldError($response)) {
+            $url = 'https://query.ampre.ca/odata/Property?$filter=' . $filter . '&$top=' . count($keys);
+            $response = self::ampRequest($url, 30, 2, 'fetchAmpPropertiesByKeys', $keys[0], 'all');
+        }
+
+        if (! $response['ok'] || ! is_array($response['data']['value'] ?? null)) {
+            return [];
+        }
+
+        $records = [];
+        foreach ($response['data']['value'] as $record) {
+            if (! is_array($record)) {
+                continue;
+            }
+            $listingKey = strtoupper(trim((string) ($record['ListingKey'] ?? '')));
+            if ($listingKey === '') {
+                continue;
+            }
+            $record = self::enrichRecordAddress($record);
+            self::persistAmpSnapshot($listingKey, $record);
+            $records[$listingKey] = $record;
+        }
+
+        return $records;
+    }
+
     public static function extractMainBedroomsFromAmp(array $item): int
     {
         if (isset($item['BedroomsAboveGrade']) && is_numeric($item['BedroomsAboveGrade'])) {

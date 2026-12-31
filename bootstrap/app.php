@@ -204,6 +204,22 @@ $app = Application::configure(basePath: dirname(__DIR__))
             ->withoutOverlapping(15)
             ->appendOutputTo(storage_path('logs/treb-images.log'));
 
+        $schedule->call($dispatchLow('serik:sync-sold', [
+            '--days' => 30,
+        ]))
+            ->name('serik-sync-sold-dispatch')
+            ->hourly()
+            ->withoutOverlapping(20)
+            ->appendOutputTo(storage_path('logs/treb-sync-sold.log'));
+
+        $schedule->call($dispatchLow('serik:sync-stale-status', [
+            '--limit' => (int) config('serik.scheduler.stale_status_limit', 80),
+        ]))
+            ->name('serik-sync-stale-status-dispatch')
+            ->everyFiveMinutes()
+            ->withoutOverlapping(10)
+            ->appendOutputTo(storage_path('logs/treb-stale-status.log'));
+
         $schedule->call($dispatchLow('serik:reconcile', [
             '--days' => 7,
             '--fix-coords' => true,

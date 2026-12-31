@@ -888,9 +888,10 @@ class PropertyController extends BaseController
                     break;
                 }
 
+                // Keep paging after the new-listing cap so existing rows can
+                // still receive TREB status updates.
                 if ($maxNew > 0 && count($newPropertyIds) >= $maxNew) {
                     $stoppedEarly = true;
-                    break;
                 }
 
                 // No $expand=Media — keeps $top valid above 100 and avoids AMP 400.
@@ -924,9 +925,10 @@ class PropertyController extends BaseController
                         break 2;
                     }
 
-                    if ($maxNew > 0 && count($newPropertyIds) >= $maxNew) {
+                    $thisIsNew = ! $this->ampListingKeyExists((string) ($item['ListingKey'] ?? ''), $existing);
+                    if ($maxNew > 0 && $thisIsNew && count($newPropertyIds) >= $maxNew) {
                         $stoppedEarly = true;
-                        break 2;
+                        continue;
                     }
 
                     if ($this->ampItemUnchanged($item, $existing)) {
@@ -936,10 +938,9 @@ class PropertyController extends BaseController
 
                     if ($batchEnabled) {
                         $pendingNew = $this->countNewAmpKeysInBatch($pendingBatch, $existing);
-                        $thisIsNew = ! $this->ampListingKeyExists((string) ($item['ListingKey'] ?? ''), $existing);
                         if ($maxNew > 0 && $thisIsNew && (count($newPropertyIds) + $pendingNew + 1) > $maxNew) {
                             $stoppedEarly = true;
-                            break 2;
+                            continue;
                         }
                         $pendingBatch[] = $item;
                         continue;
@@ -1052,11 +1053,19 @@ class PropertyController extends BaseController
             return [];
         }
 
-        return Property::query()
+        $rows = Property::query()
             ->whereIn('external_id', $keys)
-            ->pluck('listing_modified_at', 'external_id')
-            ->map(fn ($v) => (string) $v)
-            ->all();
+            ->get(['external_id', 'listing_modified_at', 'MlsStatus']);
+
+        $map = [];
+        foreach ($rows as $row) {
+            $map[(string) $row->external_id] = [
+                'modified' => (string) ($row->listing_modified_at ?? ''),
+                'status' => (string) ($row->MlsStatus ?? ''),
+            ];
+        }
+
+        return $map;
     }
 
     /**
@@ -1072,7 +1081,15 @@ class PropertyController extends BaseController
             return false;
         }
 
-        $stored = trim((string) $existing[$key]);
+        $storedRow = $existing[$key];
+        $stored = is_array($storedRow)
+            ? trim((string) ($storedRow['modified'] ?? ''))
+            : trim((string) $storedRow);
+        $storedStatus = is_array($storedRow) ? (string) ($storedRow['status'] ?? '') : '';
+
+        if (\App\Support\AmpListingStatusSync::differs($item['MlsStatus'] ?? null, $storedStatus)) {
+            return false;
+        }
 
         if ($stored === '' || str_starts_with($stored, '0000')) {
             return false;
@@ -5669,6 +5686,8 @@ class PropertyController extends BaseController
                     ->whereIn(DB::raw('UPPER(external_id)'), array_keys($batch))
                     ->get(['id', 'external_id']);
 
+                $searchIds = [];
+
                 foreach ($properties as $property) {
                     $key = strtoupper((string) $property->external_id);
 
@@ -5677,6 +5696,11 @@ class PropertyController extends BaseController
                     }
 
                     Property::query()->where('id', $property->id)->update($batch[$key]);
+                    $searchIds[] = (int) $property->id;
+                }
+
+                if ($searchIds !== []) {
+                    app(\App\Support\PropertySearchSync::class)->scheduleMany($searchIds);
                 }
             }
 
@@ -5715,6 +5739,108 @@ class PropertyController extends BaseController
         $result = $this->syncRecentSoldListingsFromAmp($days);
 
         return response()->json(array_merge(['status' => 'success', 'days' => $days], $result));
+    }
+
+    /**
+     * Repair local rows whose stored MlsStatus no longer matches TREB.
+     * Walks active inventory in small ListingKey batches. Missing AMP rows
+     * are left unchanged — status is never inferred.
+     *
+     * @return array{checked:int,updated:int,unchanged:int,missing:int,next_id:int}
+     */
+    public function syncStaleLocalListingStatuses(int $limit = 80, int $chunk = 15): array
+    {
+        $limit = max(1, min(200, $limit));
+        $chunk = max(5, min(25, $chunk));
+        $out = ['checked' => 0, 'updated' => 0, 'unchanged' => 0, 'missing' => 0, 'next_id' => 0];
+
+        if (! TrebPropertyHelper::canFetchRemoteAmp()) {
+            $out['skipped'] = 'amp unavailable';
+
+            return $out;
+        }
+
+        $cursorKey = 'serik:stale_status_after_id';
+        $afterId = (int) Cache::get($cursorKey, 0);
+
+        $rows = Property::query()
+            ->where('id', '>', $afterId)
+            ->whereIn('MlsStatus', \App\Support\MlsStatus::activeQueryValues())
+            ->whereNotNull('external_id')
+            ->where('external_id', '!=', '')
+            ->orderBy('id')
+            ->limit($limit)
+            ->get(['id', 'external_id', 'MlsStatus', 'listing_modified_at']);
+
+        if ($rows->isEmpty()) {
+            Cache::put($cursorKey, 0, 86400 * 7);
+            $out['next_id'] = 0;
+
+            return $out;
+        }
+
+        $byKey = [];
+        foreach ($rows as $row) {
+            $key = strtoupper(trim((string) $row->external_id));
+            if ($key !== '') {
+                $byKey[$key] = $row;
+            }
+        }
+
+        foreach (array_chunk(array_keys($byKey), $chunk) as $keys) {
+            $records = TrebPropertyHelper::fetchAmpPropertiesByKeys($keys);
+
+            foreach ($keys as $key) {
+                $out['checked']++;
+                $local = $byKey[$key];
+                $record = $records[$key] ?? null;
+
+                if (! is_array($record) || $record === []) {
+                    $out['missing']++;
+                    continue;
+                }
+
+                $ampStatus = (string) ($record['MlsStatus'] ?? '');
+                $ampModified = $this->parseAmpDateValue($record['ModificationTimestamp'] ?? null);
+                $localModified = $local->listing_modified_at
+                    ? Carbon::parse($local->listing_modified_at)
+                    : null;
+                $statusDiffers = \App\Support\AmpListingStatusSync::differs($ampStatus, $local->MlsStatus ?? null);
+                $ampNewer = $ampModified !== null && ($localModified === null || $ampModified->greaterThan($localModified));
+
+                if (! $statusDiffers && ! $ampNewer) {
+                    $out['unchanged']++;
+                    continue;
+                }
+
+                $property = Property::query()->find((int) $local->id);
+                if ($property === null) {
+                    $out['missing']++;
+                    continue;
+                }
+
+                Property::withoutSyncingToSearch(
+                    fn () => $this->persistHistoricalAmpPropertyRow($record, $property)
+                );
+                $property->refresh();
+
+                try {
+                    $property->searchable();
+                } catch (\Throwable) {
+                    //
+                }
+
+                Cache::forget('smart_search_mls:' . $key);
+                Cache::forget('serik:hydrated:' . $key);
+                $out['updated']++;
+            }
+        }
+
+        $nextId = (int) $rows->last()->id;
+        Cache::put($cursorKey, $nextId, 86400 * 7);
+        $out['next_id'] = $nextId;
+
+        return $out;
     }
 
     private function syncRecentSoldListingsFromAmp(int $days, int $maxPages = 10): array
@@ -5828,6 +5954,12 @@ class PropertyController extends BaseController
                     ]);
 
                     $property->save();
+
+                    try {
+                        $property->searchable();
+                    } catch (\Throwable) {
+                        // Search catch-up cron can repair a missed index write.
+                    }
 
                     if ((float) ($property->latitude ?? 0) === 0.0) {
                         $needsGeocodeIds[] = (int) $property->id;
@@ -6329,7 +6461,17 @@ class PropertyController extends BaseController
                     ? Carbon::parse($existing->listing_modified_at)
                     : null;
 
-                if ($ampModified !== null && $localModified !== null && $ampModified->lessThanOrEqualTo($localModified)) {
+                $statusDiffers = \App\Support\AmpListingStatusSync::differs(
+                    $record['MlsStatus'] ?? null,
+                    $existing->MlsStatus ?? null
+                );
+
+                if (
+                    ! $statusDiffers
+                    && $ampModified !== null
+                    && $localModified !== null
+                    && $ampModified->lessThanOrEqualTo($localModified)
+                ) {
                     return $existing;
                 }
             }
@@ -6425,10 +6567,17 @@ class PropertyController extends BaseController
 
         // Smart-cache checkpoint (Phase 5): a hydration is valid for a given
         // ModificationTimestamp. Newer TREB data invalidates it automatically.
-        $signature = (string) ($property->listing_modified_at ?: $property->updated_at ?: '0');
+        $signature = \App\Support\AmpListingStatusSync::hydrationSignature($property);
         $checkpointKey = 'serik:hydrated:' . $listingKey;
+        $cachedStatusDiffers = \App\Support\AmpListingStatusSync::differs(
+            \App\Support\AmpListingStatusSync::cachedStatus(
+                $listingKey,
+                TrebPropertyHelper::dbRowToLocalArray($property)
+            ),
+            $property->MlsStatus ?? null
+        );
 
-        if (! $force && Cache::get($checkpointKey) === $signature) {
+        if (! $force && ! $cachedStatusDiffers && Cache::get($checkpointKey) === $signature) {
             return $out;
         }
 
@@ -6501,7 +6650,7 @@ class PropertyController extends BaseController
             // Record the checkpoint against the CURRENT signature (the AMP
             // reconcile may have bumped listing_modified_at) so this version is
             // never re-fetched until TREB changes again.
-            $finalSignature = (string) ($property->listing_modified_at ?: $property->updated_at ?: '0');
+            $finalSignature = \App\Support\AmpListingStatusSync::hydrationSignature($property);
             Cache::put($checkpointKey, $finalSignature, 86400 * 7);
 
             Log::info('Listing hydrated', array_merge(['key' => $listingKey], $out));
@@ -6581,7 +6730,17 @@ class PropertyController extends BaseController
             ? Carbon::parse($property->listing_modified_at)
             : null;
 
-        if ($ampModified !== null && $localModified !== null && $ampModified->lessThanOrEqualTo($localModified)) {
+        $statusDiffers = \App\Support\AmpListingStatusSync::differs(
+            $record['MlsStatus'] ?? null,
+            $property->MlsStatus ?? null
+        );
+
+        if (
+            ! $statusDiffers
+            && $ampModified !== null
+            && $localModified !== null
+            && $ampModified->lessThanOrEqualTo($localModified)
+        ) {
             return $result; // AMP is not newer — nothing to reconcile.
         }
 
@@ -6622,9 +6781,28 @@ class PropertyController extends BaseController
             return true;
         }
 
-        $signature = (string) ($property->listing_modified_at ?: $property->updated_at ?: '0');
+        $listingKey = strtoupper((string) $property->external_id);
+        $cachedStatus = \App\Support\AmpListingStatusSync::cachedStatus(
+            $listingKey,
+            TrebPropertyHelper::dbRowToLocalArray($property)
+        );
+        $storedStatus = $property->getOriginal('MlsStatus') ?? $property->MlsStatus ?? null;
+        if (\App\Support\AmpListingStatusSync::differs($cachedStatus, is_string($storedStatus) ? $storedStatus : null)) {
+            return true;
+        }
 
-        return Cache::get('serik:hydrated:' . strtoupper((string) $property->external_id)) !== $signature;
+        $signature = \App\Support\AmpListingStatusSync::hydrationSignature($property);
+
+        return Cache::get('serik:hydrated:' . $listingKey) !== $signature;
+    }
+
+    private function overlayCachedTrebStatus(?Property $property): void
+    {
+        if ($property === null) {
+            return;
+        }
+
+        \App\Support\AmpListingStatusSync::overlayCachedStatus($property);
     }
 
     private function logPersistQueryTiming(string $step, ?string $listingKey, float $elapsedSeconds, array $extra = []): void
@@ -7774,6 +7952,8 @@ class PropertyController extends BaseController
             }
         }
 
+        $this->overlayCachedTrebStatus($property);
+
         if ($property && $property->isSoldHistory() && !(auth('account')->check() || auth()->check())) {
             return response()->json([
                 'success' => false,
@@ -7852,6 +8032,7 @@ class PropertyController extends BaseController
     public function getPropertyRooms($listingKey)
     {
         $property = Property::where('external_id', $listingKey)->first();
+        $this->overlayCachedTrebStatus($property);
 
         if ($property && $property->isSoldHistory() && ! (auth('account')->check() || auth()->check())) {
             return response()->json([
@@ -7873,6 +8054,7 @@ class PropertyController extends BaseController
     {
         $listingKey = strtoupper(trim((string) $listingKey));
         $property = Property::where('external_id', $listingKey)->first();
+        $this->overlayCachedTrebStatus($property);
 
         if ($property && $property->isSoldHistory() && !(auth('account')->check() || auth()->check())) {
             return response()->json([
@@ -7956,6 +8138,7 @@ class PropertyController extends BaseController
     public function getPriceChanges($listingKey)
     {
         $property = Property::where('external_id', $listingKey)->first();
+        $this->overlayCachedTrebStatus($property);
 
         if ($property && $property->isSoldHistory() && !(auth('account')->check() || auth()->check())) {
             return response()->json([
@@ -8034,6 +8217,7 @@ class PropertyController extends BaseController
                 })
                 ->first();
 
+            $this->overlayCachedTrebStatus($property);
             $authed = \App\Support\SerikAccountAuth::isAuthenticatedVisitor();
 
             if ($property && $property->isSoldHistory() && ! $authed) {
@@ -8283,6 +8467,7 @@ class PropertyController extends BaseController
     public function getPropertyImages($listingKey)
     {
         $property = Property::where('external_id', $listingKey)->first();
+        $this->overlayCachedTrebStatus($property);
 
         if (! $property) {
             return response()->json([
@@ -8315,6 +8500,7 @@ class PropertyController extends BaseController
     public function getPropertyBasicDetails($listingKey)
     {
         $property = Property::where('external_id', $listingKey)->first();
+        $this->overlayCachedTrebStatus($property);
         if ($property && $property->isSoldHistory() && !(auth('account')->check() || auth()->check())) {
             return response()->json([
                 'success' => false,
@@ -8407,6 +8593,7 @@ class PropertyController extends BaseController
         $listingKey = $request->address;
 
         $property = Property::where('name', $listingKey)->orWhere('external_id', $listingKey)->first();
+        $this->overlayCachedTrebStatus($property);
         if ($property && $property->isSoldHistory() && !(auth('account')->check() || auth()->check())) {
             return response()->json([
                 'success' => false,

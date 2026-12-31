@@ -72,6 +72,14 @@ class HandleFrontPages
                     ]))
                     ->first();
 
+                if ($property) {
+                    $statusChanged = \App\Support\AmpListingStatusSync::overlayCachedStatus($property);
+                    if ($statusChanged && ! empty($property->external_id)) {
+                        app(\Botble\RealEstate\Services\LiveTrebPropertyFallbackService::class)
+                            ->scheduleBackgroundImport((string) $property->external_id);
+                    }
+                }
+
                 if (! $property) {
                     // Check if property exists but is expired
                     $expiredProperty = Property::query()

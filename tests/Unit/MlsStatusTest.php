@@ -231,6 +231,7 @@ class MlsStatusTest extends TestCase
         $this->assertStringContainsString('greaterThanOrEqualTo(Carbon::parse($ampModified))', $api);
         $this->assertStringContainsString('Never overwrite newer local data', $api);
         $this->assertStringContainsString('ampModified->lessThanOrEqualTo($localModified)', $api);
+        $this->assertStringContainsString('AmpListingStatusSync::differs', $api);
     }
 
     public function test_restricted_sold_data_remains_vow_gated_and_delisted_is_not(): void
